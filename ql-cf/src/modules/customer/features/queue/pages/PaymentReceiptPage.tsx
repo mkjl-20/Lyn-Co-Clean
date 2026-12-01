@@ -156,7 +156,7 @@ async function downloadReceipt(
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `lynq-receipt-${ticket}.png`;
+  link.download = `lyn-co-receipt-${ticket}.png`;
   document.body.append(link);
   link.click();
   link.remove();
@@ -222,7 +222,12 @@ export function PaymentReceiptPage() {
   if (isLoading) {
     return (
       <main className="customer-gradient-page flex min-h-screen items-center justify-center p-4">
-        <p role="status" className="rounded-xl bg-white px-5 py-4 text-sm text-ink/60 shadow">Loading payment receipt…</p>
+        <section role="status" aria-label="Loading payment receipt" className="w-full max-w-md animate-pulse rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-6 shadow-sm">
+          <div className="h-6 w-1/2 rounded bg-[var(--app-surface-soft)]" />
+          <div className="mt-4 h-4 w-3/4 rounded bg-[var(--app-surface-soft)]" />
+          <div className="mt-8 h-20 rounded-xl bg-[var(--app-surface-soft)]" />
+          <div className="mt-4 h-10 w-32 rounded-lg bg-[var(--app-surface-soft)]" />
+        </section>
       </main>
     );
   }

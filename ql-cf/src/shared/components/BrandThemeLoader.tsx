@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { SalonBrandingContext } from "../context/SalonBrandingContext";
-import { applyBrandTheme, isBrandTheme } from "../lib/brandTheme";
+import { DEFAULT_SALON_MARK_SRC, SalonBrandingContext } from "../context/SalonBrandingContext";
+import { applyBrandTheme, isBrandTheme, type BrandTheme } from "../lib/brandTheme";
 import { resolveCustomerQueueBaseUrl } from "../lib/queueQr";
 
 export function BrandThemeLoader({ children }: { children: ReactNode }) {
   const [logoDataUrl, setLogoDataUrl] = useState("");
   const [bannerDataUrl, setBannerDataUrl] = useState("");
   const [queueUrl, setQueueUrl] = useState("");
+  const [loadedThemeColor, setLoadedThemeColor] = useState<BrandTheme>("monochrome");
 
   useEffect(() => {
     document.title = "Lyn & Co Salon and Spa";
@@ -16,8 +17,10 @@ export function BrandThemeLoader({ children }: { children: ReactNode }) {
       return;
     }
 
-    favicon.href = logoDataUrl || "/lynq-mark.svg";
-    favicon.type = logoDataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,/i)?.[1] ?? "image/svg+xml";
+    favicon.href = logoDataUrl || DEFAULT_SALON_MARK_SRC;
+    favicon.type = logoDataUrl
+      ? logoDataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,/i)?.[1] ?? "image/svg+xml"
+      : "image/png";
   }, [logoDataUrl]);
 
   useEffect(() => {
@@ -43,7 +46,7 @@ export function BrandThemeLoader({ children }: { children: ReactNode }) {
           window.location.origin,
         );
         if (mounted) {
-          applyBrandTheme(themeColor);
+          setLoadedThemeColor(themeColor);
           setLogoDataUrl(loadedLogo ?? "");
           setBannerDataUrl(loadedBanner ?? "");
           setQueueUrl(resolvedQueueUrl);
@@ -56,6 +59,10 @@ export function BrandThemeLoader({ children }: { children: ReactNode }) {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    applyBrandTheme(loadedThemeColor);
+  }, [loadedThemeColor]);
 
   return (
     <SalonBrandingContext.Provider value={{ logoDataUrl, setLogoDataUrl, bannerDataUrl, setBannerDataUrl, queueUrl, setQueueUrl }}>

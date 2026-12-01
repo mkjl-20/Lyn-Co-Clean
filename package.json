@@ -4,12 +4,13 @@
   "version": "0.0.0",
   "description": "LynQ — Lyn & Co Salon and Spa queue management system",
   "scripts": {
-    "dev": "concurrently -n web,api -c cyan,magenta \"npm run dev --prefix ql-cf\" \"npm run dev --prefix ps-sb/api\"",
-    "dev:web": "npm run dev --prefix ql-cf",
-    "dev:api": "npm run dev --prefix ps-sb/api",
-    "build": "npm run build --prefix ql-cf && npm run build --prefix ps-sb/api",
-    "lint": "npm run lint --prefix ql-cf",
-    "test": "npm run test --prefix ql-cf && npm test --prefix ps-sb/api"
+    "dev": "npm run check && concurrently -n web,api -c cyan,magenta \"npm run dev --prefix ql-cf\" \"npm run dev --prefix ps-sb/api\"",
+    "dev:web": "npm run check && npm run dev --prefix ql-cf",
+    "dev:api": "npm run check && npm run dev --prefix ps-sb/api",
+    "build": "npm run check",
+    "test": "npm run test --prefix ps-sb/api",
+    "check": "npm test && npm run build --prefix ql-cf && npm run build --prefix ps-sb/api",
+    "lint": "npm run lint --prefix ql-cf"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

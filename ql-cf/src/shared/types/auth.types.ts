@@ -18,6 +18,6 @@ export interface LoginCredentials {
 export interface CreateStaffAccountPayload {
   username: string;
   fullName: string;
-  staffRole: StaffRole;
+  staffRoles: StaffRole[];
   temporaryPassword: string;
 }

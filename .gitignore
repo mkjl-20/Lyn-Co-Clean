@@ -41,3 +41,5 @@ migration/
 migrations/
 **/migration/
 **/migrations/
+!ps-sb/supabase/migrations/
+!ps-sb/supabase/migrations/*.sql

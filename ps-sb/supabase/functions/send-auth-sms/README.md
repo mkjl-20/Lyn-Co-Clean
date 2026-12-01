@@ -22,7 +22,10 @@ that Supabase would not verify.
 
 ## Setup
 
-1. In Supabase, enable customer phone sign-up and phone confirmations.
+1. In Supabase, enable customer phone sign-up and phone confirmations. In
+   **Authentication → Providers → Phone**, set the SMS OTP expiry to at least
+   **300 seconds (5 minutes)**. This hosted Auth setting is separate from the
+   app's resend cooldown and cannot be changed by frontend code.
 2. From the repository's `ps-sb` directory, link the Supabase CLI to the
    correct project if it is not already linked:
 
@@ -62,8 +65,10 @@ that Supabase would not verify.
 
    Deploy again if your project requires redeployment after changing secrets.
 6. Test with a phone number you control. Check the Edge Function logs and
-   iProgSMS delivery dashboard. Never log or share OTPs, API keys, or full
-   provider responses.
+   iProgSMS delivery dashboard. SMS arrival time depends on the provider and
+   carrier; the app waits for the provider's send request to finish and reports
+   errors rather than treating a failed send as successful. Never log or share
+   OTPs, API keys, or full provider responses.
 
 The signing secret and iProgSMS API key are separate values. LynQ's browser
 code continues to call Supabase Auth directly, and no secret belongs in

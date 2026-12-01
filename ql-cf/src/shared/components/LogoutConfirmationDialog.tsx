@@ -17,27 +17,27 @@ export function LogoutConfirmationDialog({ onCancel, onConfirm }: LogoutConfirma
     try {
       await onConfirm();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to sign out.");
+      setErrorMessage(error instanceof Error ? error.message : "Unable to log out.");
     } finally {
       setIsConfirming(false);
     }
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex min-h-screen items-center justify-center bg-black/30 p-4">
+    <div className="themed-modal-backdrop fixed inset-0 z-[100] flex min-h-screen items-center justify-center p-4">
       <section
         role="alertdialog"
         aria-modal="true"
-        aria-label="Confirm sign out"
+        aria-label="Confirm log out"
         aria-describedby="logout-dialog-description"
-        className="w-full max-w-xs overflow-hidden rounded-xl border border-ink/10 bg-white text-center shadow-xl"
+        className="w-full max-w-xs overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] text-center text-[var(--app-ink)] shadow-xl"
       >
         <div className="px-5 pb-5 pt-4">
           <p id="logout-dialog-description" className="mt-2 text-base font-medium leading-6 text-ink">
-            Are you sure you want to sign out?
+            Are you sure you want to log out?
           </p>
           {errorMessage && (
-            <p role="alert" className="mt-2 text-sm leading-5 text-clay">
+            <p role="alert" className="mt-2 text-sm leading-5 text-[var(--app-danger)]">
               {errorMessage}
             </p>
           )}
@@ -47,7 +47,7 @@ export function LogoutConfirmationDialog({ onCancel, onConfirm }: LogoutConfirma
             type="button"
             disabled={isConfirming}
             onClick={onCancel}
-            className="min-h-12 flex-1 bg-white px-3 text-base font-semibold text-black transition-colors hover:bg-neutral-100 disabled:text-neutral-400"
+            className="logout-dialog-cancel min-h-12 flex-1 border-r border-[var(--app-border)] bg-[var(--app-surface)] px-3 text-base font-semibold transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
@@ -55,9 +55,9 @@ export function LogoutConfirmationDialog({ onCancel, onConfirm }: LogoutConfirma
             type="button"
             disabled={isConfirming}
             onClick={() => void handleConfirm()}
-            className="min-h-12 flex-1 border-l border-mist bg-white px-3 text-base font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:text-red-300"
+            className="portal-account-signout min-h-12 flex-1 bg-[var(--app-surface)] px-3 text-base font-semibold transition-colors disabled:opacity-50"
           >
-            {isConfirming ? "Signing out…" : "Sign out"}
+            {isConfirming ? "Logging out…" : "Log out"}
           </button>
         </div>
       </section>

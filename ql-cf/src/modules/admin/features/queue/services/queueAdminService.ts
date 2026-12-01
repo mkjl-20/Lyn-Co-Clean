@@ -34,6 +34,7 @@ export interface QueueEntryServiceItem {
 
 export interface QueueSmsResult {
   sent: boolean;
+  queued?: boolean;
   reason?: string;
 }
 
@@ -139,15 +140,58 @@ export interface QueueEntryRow {
   startedAt: string | null;
   completedAt: string | null;
   appointmentAt: string | null;
-  noShowRiskReason: string | null;
   services: QueueEntryServiceItem[];
 }
 
+interface QueueEntryServiceRecord {
+  id: string;
+  service_id: string;
+  price: number;
+  estimated_duration: number;
+  status: ServiceItemStatus;
+  service_stage: QueueEntryServiceItem["customerStage"];
+  station_id: string | null;
+  station_reserved_until: string | null;
+  station_queue_position: number | null;
+  customer_service_seat_id: string | null;
+  staff_update: string | null;
+  staff_updated_at: string | null;
+  preferred_staff_id: string | null;
+  assigned_staff_id: string | null;
+  started_at: string | null;
+  service_started_at: string | null;
+  completed_at: string | null;
+  services: { name: string | null; category: string | null } | null;
+}
+
+interface QueueEntryRecord {
+  id: string;
+  ticket_number: number;
+  customer_name: string;
+  contact_number: string;
+  preferred_staff_id: string | null;
+  assigned_staff_id: string | null;
+  priority_type: PriorityType;
+  arrival_type: ArrivalType;
+  status: QueueStatus;
+  position: number | null;
+  appointment_at: string | null;
+  estimated_duration: number;
+  additional_notes: string | null;
+  reference_photo_path: string | null;
+  service_packages: { title: string; package_type: QueueEntryRow["packageType"] } | null;
+  promotions: { name: string } | null;
+  promotion_id: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  queue_entry_services: QueueEntryServiceRecord[] | null;
+}
+
 function mapQueueRow(
-  row: any,
+  row: QueueEntryRecord,
   stationLabels: Map<string, string>,
-  customerSeatLabels: Map<string, string>,
-  noShowRisks: Map<string, string>
+  customerSeatLabels: Map<string, string>
 ): QueueEntryRow {
   return {
     id: row.id,
@@ -161,7 +205,6 @@ function mapQueueRow(
     status: row.status,
     position: row.position,
     appointmentAt: row.appointment_at ?? null,
-    noShowRiskReason: noShowRisks.get(row.id) ?? null,
     estimatedDuration: row.estimated_duration,
     additionalNotes: row.additional_notes,
     referencePhotoPath: row.reference_photo_path ?? null,
@@ -172,7 +215,7 @@ function mapQueueRow(
     createdAt: row.created_at,
     startedAt: row.started_at,
     completedAt: row.completed_at,
-    services: (row.queue_entry_services ?? []).map((s: any) => ({
+    services: (row.queue_entry_services ?? []).map((s) => ({
       id: s.id,
       serviceId: s.service_id,
       name: s.services?.name ?? "Unknown service",
@@ -295,17 +338,11 @@ export async function addManualQueueEntry(input: {
   });
 }
 
-export async function fetchQueueNoShowRisks(): Promise<{ entryId: string; reason: string }[]> {
-  const { risks } = await apiRequest<{ risks: { entryId: string; reason: string }[] }>("/api/queue/no-show-risk");
-  return risks;
-}
-
-export async function fetchActiveQueue(includeNoShowRisks = false): Promise<QueueEntryRow[]> {
+export async function fetchActiveQueue(): Promise<QueueEntryRow[]> {
   const [
     { data, error },
     { data: stations, error: stationsError },
     { data: customerSeats, error: customerSeatsError },
-    risks,
   ] = await Promise.all([
     supabaseClient
       .from("queue_entries")
@@ -314,7 +351,6 @@ export async function fetchActiveQueue(includeNoShowRisks = false): Promise<Queu
       .order("position", { ascending: true, nullsFirst: false }),
     supabaseClient.from("stations").select("id, label"),
     supabaseClient.from("customer_service_seats").select("id, label"),
-    includeNoShowRisks ? fetchQueueNoShowRisks() : Promise.resolve([]),
   ]);
 
   if (error) throw new Error(error.message);
@@ -322,17 +358,15 @@ export async function fetchActiveQueue(includeNoShowRisks = false): Promise<Queu
   if (customerSeatsError) throw new Error(customerSeatsError.message);
   const stationLabels = new Map((stations ?? []).map((station) => [station.id, station.label]));
   const customerSeatLabels = new Map((customerSeats ?? []).map((seat) => [seat.id, seat.label]));
-  const noShowRisks = new Map(risks.map((risk) => [risk.entryId, risk.reason]));
-  return (data ?? []).map((row) => mapQueueRow(row, stationLabels, customerSeatLabels, noShowRisks));
+  return (data ?? []).map((row) => mapQueueRow(row, stationLabels, customerSeatLabels));
 }
 
 export async function fetchStaffQueue(
   staffId: string,
   isQueueManager = false,
-  includeNoShowRisks = false,
 ): Promise<QueueEntryRow[]> {
   const [entries, { data: stations, error }] = await Promise.all([
-    fetchActiveQueue(includeNoShowRisks),
+    fetchActiveQueue(),
     supabaseClient
       .from("stations")
       .select("id, category")
@@ -437,7 +471,7 @@ export async function startServiceItem(
 ): Promise<QueueSmsResult | null> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
   const result = await apiRequest<{ sms: QueueSmsResult | null }>(`/api/queue/service/${itemId}/start`, {
     method: "POST",
@@ -451,33 +485,35 @@ export async function startServiceItem(
   return result.sms;
 }
 
-export async function completeServiceItem(itemId: string): Promise<void> {
+export async function completeServiceItem(itemId: string): Promise<QueueSmsResult | null> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
-  await apiRequest(`/api/queue/service/${itemId}/complete`, {
+  const result = await apiRequest<{ sms?: QueueSmsResult | null }>(`/api/queue/service/${itemId}/complete`, {
     method: "POST",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+  return result.sms ?? null;
 }
 
-export async function updateServiceProgress(itemId: string, message: string): Promise<void> {
+export async function updateServiceProgress(itemId: string, message: string): Promise<QueueSmsResult | null> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
-  await apiRequest(`/api/queue/service/${itemId}/progress`, {
+  const result = await apiRequest<{ sms?: QueueSmsResult | null }>(`/api/queue/service/${itemId}/progress`, {
     method: "PATCH",
     body: JSON.stringify({ message }),
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+  return result.sms ?? null;
 }
 
 export async function cancelStaffServiceItem(itemId: string): Promise<void> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
   await apiRequest(`/api/queue/service/${itemId}/cancel`, {
     method: "POST",
@@ -488,7 +524,7 @@ export async function cancelStaffServiceItem(itemId: string): Promise<void> {
 export async function cancelStaffQueueEntry(entryId: string, reason: string): Promise<void> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
   await apiRequest(`/api/queue/${entryId}/staff-cancel`, {
     method: "POST",
@@ -504,7 +540,7 @@ export async function swapStationQueueEntries(
 ): Promise<void> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
   await apiRequest(`/api/queue/station/${stationId}/queue/swap`, {
     method: "POST",
@@ -515,11 +551,11 @@ export async function swapStationQueueEntries(
 
 export async function callStaffServiceItem(
   itemId: string,
-  assignment?: { customerServiceSeatId: string; staffId?: string },
+  assignment?: { customerServiceSeatId: string; staffId?: string; stationId?: string },
 ): Promise<QueueSmsResult | null> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
   const result = await apiRequest<{ sms?: QueueSmsResult | null }>(`/api/queue/service/${itemId}/call`, {
     method: "POST",
@@ -532,7 +568,7 @@ export async function callStaffServiceItem(
 export async function beginStaffServiceItem(itemId: string): Promise<QueueSmsResult | null> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
   const result = await apiRequest<{ sms?: QueueSmsResult | null }>(`/api/queue/service/${itemId}/begin`, {
     method: "POST",
@@ -546,6 +582,7 @@ export interface AvailableStation {
   label: string;
   category: string;
   homeStaffId: string | null;
+  defaultCustomerServiceSeatId: string | null;
 }
 
 export interface ServiceSeatOption {
@@ -557,7 +594,7 @@ export interface ServiceSeatOption {
   sharedWithVisit?: boolean;
 }
 
-function serviceSeatMatchesCategory(serviceCategory: string, seatCategory: string, seatLabel: string) {
+export function serviceSeatMatchesCategory(serviceCategory: string, seatCategory: string, seatLabel: string) {
   return categoriesMatch(serviceCategory, seatCategory)
     || categoriesMatch(serviceCategory, seatLabel);
 }
@@ -580,8 +617,9 @@ export async function fetchAvailableStations(
     occupiedQuery,
     supabaseClient
       .from("stations")
-      .select("id, label, category, home_staff_id")
+      .select("id, label, category, home_staff_id, default_customer_service_seat_id")
       .eq("is_active", true)
+      .eq("is_out_of_service", false)
       .order("label"),
   ]);
 
@@ -619,9 +657,9 @@ export async function fetchAvailableStations(
       ...(assignedStations ?? []).map((station) => station.id),
       ...(grants ?? []).map((grant) => grant.station_id),
     ]);
-    eligibleStations = eligibleStations.filter((station) =>
-      assignedIds.has(station.id)
-    );
+    eligibleStations = assignedIds.size > 0
+      ? eligibleStations.filter((station) => assignedIds.has(station.id))
+      : eligibleStations.filter((station) => station.home_staff_id === null);
   }
 
   return eligibleStations.map((station) => ({
@@ -629,6 +667,7 @@ export async function fetchAvailableStations(
     label: station.label,
     category: station.category,
     homeStaffId: station.home_staff_id,
+    defaultCustomerServiceSeatId: station.default_customer_service_seat_id,
   }));
 }
 
@@ -654,7 +693,7 @@ export async function fetchServiceSeatOptions(
 
   const { data: reservations, error: reservationsError } = await supabaseClient
     .from("queue_entry_services")
-    .select("id, queue_entry_id, customer_service_seat_id, customer_seat_reserved_until, status")
+    .select("id, queue_entry_id, customer_service_seat_id, customer_seat_reserved_until, status, service_stage")
     .in("customer_service_seat_id", seats.map((seat) => seat.id))
     .in("status", ["pending", "in_service"])
     .neq("id", serviceItemId);
@@ -663,6 +702,7 @@ export async function fetchServiceSeatOptions(
   const now = Date.now();
   const activeReservations = (reservations ?? []).filter((reservation) =>
     reservation.status === "in_service"
+    || reservation.service_stage === "called"
     || (reservation.customer_seat_reserved_until !== null
       && new Date(reservation.customer_seat_reserved_until).getTime() > now)
   );
@@ -717,12 +757,12 @@ export async function startStaffServiceItem(
   itemId: string,
   stationId: string,
   customerServiceSeatId: string,
-): Promise<void> {
+): Promise<QueueSmsResult | null> {
   const { data: sessionData } = await supabaseClient.auth.getSession();
   const accessToken = sessionData.session?.access_token;
-  if (!accessToken) throw new Error("Your session has expired. Please sign in again.");
+  if (!accessToken) throw new Error("Your session has expired. Please log in again.");
 
-  await apiRequest(`/api/queue/service/${itemId}/start`, {
+  const result = await apiRequest<{ sms?: QueueSmsResult | null }>(`/api/queue/service/${itemId}/start`, {
     method: "POST",
     body: JSON.stringify({
       ...(stationId === "auto" ? {} : { stationId }),
@@ -730,4 +770,5 @@ export async function startStaffServiceItem(
     }),
     headers: { Authorization: `Bearer ${accessToken}` },
   });
+  return result.sms ?? null;
 }

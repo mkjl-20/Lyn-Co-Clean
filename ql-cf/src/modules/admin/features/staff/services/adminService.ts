@@ -47,7 +47,7 @@ export async function createStaffAccount(payload: CreateStaffAccountPayload): Pr
     body: JSON.stringify({
       username: payload.username,
       full_name: payload.fullName,
-      staff_role: payload.staffRole,
+      staff_roles: payload.staffRoles,
       password: payload.temporaryPassword,
     }),
     headers: { Authorization: `Bearer ${accessToken}` },

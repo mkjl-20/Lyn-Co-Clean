@@ -4,7 +4,6 @@ export const MENU_GROUPS = [
     items: [
       ["Queue Control", "/lyn-co/admin/queue"],
       ["TV Display", "/lyn-co/admin/tv"],
-      ["Device Monitoring", "/lyn-co/admin/devices"],
       ["Analytics & Forecasting", "/lyn-co/admin/analytics"],
     ],
   },

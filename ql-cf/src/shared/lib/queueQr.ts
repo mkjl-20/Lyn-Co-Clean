@@ -1,5 +1,7 @@
 export function buildCustomerQueueUrl(baseUrl: string): string {
-  return `${normalizeQueueBaseUrl(baseUrl)}/?source=qr_mobile`;
+  const url = new URL("/join-queue", normalizeQueueBaseUrl(baseUrl));
+  url.searchParams.set("source", "qr_mobile");
+  return url.toString();
 }
 
 export function buildCustomerTrackingUrl(baseUrl: string, entryId: string): string {

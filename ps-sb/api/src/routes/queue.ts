@@ -1,29 +1,70 @@
-import { Router } from "express";
-import { getSupabase, getSupabaseAdmin } from "../lib/supabase.js";
+import { Router, type Request } from "express";
+import { writeAuditLog } from "../lib/auditLog.js";
+import { getSupabase, getSupabaseAdmin, getSupabaseForUser } from "../lib/supabase.js";
+import { rateLimit, requestIpKey } from "../middleware/rateLimit.js";
 import { getAuthenticatedUser } from "./auth.js";
-import { estimateEntryWait } from "../services/forecast.js";
-import { sendQueueSms } from "../services/sms.js";
+import { estimateEntryWait, estimateQueueWaitQuote, WaitQuoteInputError } from "../services/forecast.js";
+import { enqueueQueueSmsOnce } from "../services/queueNotifications.js";
 import {
   isLateAppointment,
+  canShareHairSeatWithNailService,
   resolveEffectiveArrival,
   resolveJoinStatus,
   serviceLane,
+  serviceSeatMatches,
   staffCanPerformCategory,
+  staffMatchesServicePreference,
   type ArrivalType,
   type PriorityType,
 } from "../services/queueRules.js";
+import { hasStaffRole } from "../services/staffRoles.js";
+import { saveMarketingSmsPreference } from "../services/marketingSms.js";
+import {
+  createCustomerIdentityReviewSuggestions,
+  hashCustomerDeviceToken,
+} from "../services/customerIdentity.js";
+import {
+  allocateServicePrices,
+  PromotionCodeError,
+  resolvePromotionCodeQuote,
+  type PromotionPriceLine,
+} from "../services/promotionCodes.js";
 import { config } from "../config.js";
-
 export const queueRouter = Router();
 
 const ALLOWED_PRIORITY: PriorityType[] = ["regular", "senior", "pwd"];
 const ALLOWED_ARRIVAL: ArrivalType[] = ["walk_in", "appointment"];
+const queueJoinActorKey = async (request: Request) => {
+  if (request.body?.source !== "kiosk") {
+    const user = await getAuthenticatedUser(request);
+    if (user) return `account:${user.id}`;
+  }
+
+  const phone = typeof request.body?.contactNumber === "string"
+    ? request.body.contactNumber.replace(/\D/g, "")
+    : "";
+  return phone ? `phone:${phone}` : "";
+};
+const queueJoinRateLimit = rateLimit([
+  { key: requestIpKey, limit: 120, windowMs: 15 * 60 * 1000 },
+  { key: queueJoinActorKey, limit: 5, windowMs: 60 * 60 * 1000 },
+], "Too many queue booking attempts. Please wait before trying again.");
+
+interface JoinQueueServiceRecord {
+  id: string;
+  category: string | null;
+  name: string;
+  price: number | string;
+  duration_minutes: number | null;
+  is_visible: boolean;
+  is_available: boolean;
+}
 
 queueRouter.get("/history/transactions", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
 
@@ -89,6 +130,93 @@ function getErrorDetails(error: unknown) {
   return { code: null, message: null };
 }
 
+async function validateServiceSeatAssignment(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  seatId: string,
+  serviceCategory: string,
+  queueEntryId: string,
+  serviceItemId: string,
+) {
+  const { data: seat, error: seatError } = await supabase
+    .from("customer_service_seats")
+    .select("id, label, category, is_active, manual_status")
+    .eq("id", seatId)
+    .maybeSingle();
+  if (seatError) throw seatError;
+  if (!seat || !seat.is_active
+    || seat.manual_status === "unavailable"
+    || seat.manual_status === "reserved") {
+    return { error: { status: 409, message: "The selected service seat is unavailable." }, sharedHairSeat: false };
+  }
+  let sharedHairSeat = false;
+  if (serviceLane(serviceCategory) === "nails") {
+    const { data: sameVisitItems, error: sameVisitError } = await supabase
+      .from("queue_entry_services")
+      .select("status, service_stage, customer_service_seat_id, customer_seat_reserved_until, services ( category )")
+      .eq("queue_entry_id", queueEntryId)
+      .neq("id", serviceItemId)
+      .in("status", ["pending", "in_service"]);
+    if (sameVisitError) throw sameVisitError;
+    const now = Date.now();
+    const hairServices = (sameVisitItems ?? []).filter((reservation) => {
+      const linkedService = Array.isArray(reservation.services) ? reservation.services[0] : reservation.services;
+      return serviceLane(String(linkedService?.category ?? "")) === "hair";
+    });
+    const activeHairService = hairServices.find((reservation) =>
+      reservation.status === "in_service"
+      || reservation.service_stage === "in_service"
+      || reservation.service_stage === "called"
+      || (reservation.customer_seat_reserved_until !== null
+        && Date.parse(reservation.customer_seat_reserved_until) > now)
+    );
+    if (hairServices.length > 0 && !activeHairService?.customer_service_seat_id) {
+      return {
+        error: { status: 409, message: "Call the hair service first to reserve the hair chair for this visit." },
+        sharedHairSeat: false,
+      };
+    }
+    if (activeHairService?.customer_service_seat_id) {
+      if (activeHairService.customer_service_seat_id !== seatId) {
+        return {
+          error: { status: 409, message: "Use the hair chair already assigned to this visit for the foot/nail service." },
+          sharedHairSeat: false,
+        };
+      }
+      sharedHairSeat = canShareHairSeatWithNailService(
+        serviceCategory,
+        seat.category ?? "",
+        seat.label,
+        true,
+      );
+    }
+  }
+  if (!serviceSeatMatches(serviceCategory, seat.category ?? "", seat.label) && !sharedHairSeat) {
+    return { error: { status: 400, message: "Choose a seat that matches this service category." }, sharedHairSeat: false };
+  }
+
+  const { data: reservations, error: reservationsError } = await supabase
+    .from("queue_entry_services")
+    .select("queue_entry_id, status, service_stage, customer_seat_reserved_until")
+    .eq("customer_service_seat_id", seatId)
+    .in("status", ["pending", "in_service"])
+    .neq("id", serviceItemId);
+  if (reservationsError) throw reservationsError;
+  const now = Date.now();
+  const isReservedByAnotherEntry = (reservations ?? []).some((reservation) =>
+    reservation.queue_entry_id !== queueEntryId
+    && (reservation.status === "in_service"
+      || reservation.service_stage === "called"
+      || (reservation.customer_seat_reserved_until !== null
+        && Date.parse(reservation.customer_seat_reserved_until) > now))
+  );
+  return {
+    error: isReservedByAnotherEntry
+      ? { status: 409, message: "The selected service seat is currently occupied or reserved." }
+      : null,
+    sharedHairSeat,
+  };
+}
+
 // Salon is open 9 AM - 9 PM, but staff need time before opening and after
 // closing to prep/close the shop, so appointment slots are restricted to
 // 10 AM - 8 PM.
@@ -98,10 +226,12 @@ const APPOINTMENT_CLOSE_HOUR = 20;
 queueRouter.post("/service/:itemId/start", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
-    if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+    const authorization = req.headers.authorization;
+    if (!user || !authorization?.startsWith("Bearer ")) {
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
+    const userSupabase = getSupabaseForUser(authorization.slice("Bearer ".length));
 
     const supabase = getSupabaseAdmin();
     const { data: callerProfile, error: profileError } = await supabase
@@ -117,7 +247,7 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
 
     const { data: item, error: itemError } = await supabase
       .from("queue_entry_services")
-      .select("id, service_id, status, assigned_staff_id, services ( category ), queue_entries ( customer_name, contact_number, preferred_staff_id, assigned_staff_id )")
+      .select("id, service_id, queue_entry_id, station_id, customer_service_seat_id, status, assigned_staff_id, preferred_staff_id, services ( category ), queue_entries ( ticket_number, customer_name, contact_number, preferred_staff_id, assigned_staff_id )")
       .eq("id", req.params.itemId)
       .maybeSingle();
     if (itemError) throw itemError;
@@ -129,6 +259,25 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
     const entry = Array.isArray(item.queue_entries) ? item.queue_entries[0] : item.queue_entries;
     if (item.status !== "pending") {
       res.status(409).json({ success: false, message: "This service has already been accepted." });
+      return;
+    }
+    const requestedSeatId = typeof req.body?.customerServiceSeatId === "string"
+      ? req.body.customerServiceSeatId
+      : "";
+    if (!requestedSeatId || item.customer_service_seat_id !== requestedSeatId) {
+      res.status(409).json({ success: false, message: "The service seat assignment has changed. Refresh and choose the assigned seat." });
+      return;
+    }
+    const service = Array.isArray(item.services) ? item.services[0] : item.services;
+    const seatValidation = await validateServiceSeatAssignment(
+      supabase,
+      requestedSeatId,
+      String(service?.category ?? ""),
+      item.queue_entry_id,
+      item.id,
+    );
+    if (seatValidation.error) {
+      res.status(seatValidation.error.status).json({ success: false, message: seatValidation.error.message });
       return;
     }
     const requestedStaffId = typeof req.body?.staffId === "string" ? req.body.staffId : null;
@@ -144,9 +293,7 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       .maybeSingle();
     if (assignedStaffError) throw assignedStaffError;
 
-    const service = Array.isArray(item.services) ? item.services[0] : item.services;
-    if (!assignedStaff || !assignedStaff.is_active || assignedStaff.account_role !== "staff"
-      || assignedStaff.staff_role === "receptionist") {
+    if (!assignedStaff || !assignedStaff.is_active || assignedStaff.account_role !== "staff") {
       res.status(403).json({ success: false, message: "That staff member is not eligible for this service." });
       return;
     }
@@ -154,17 +301,47 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
     const requestedStationId = typeof req.body?.stationId === "string" ? req.body.stationId : null;
     const { data: staffStations, error: staffStationsError } = await supabase
       .from("stations")
-      .select("id, category")
+      .select("id, category, default_customer_service_seat_id")
       .eq("home_staff_id", staffId)
-      .eq("is_active", true);
+      .eq("is_active", true)
+      .eq("is_out_of_service", false);
     if (staffStationsError) throw staffStationsError;
-    const staffStationIds = new Set((staffStations ?? []).map((station) => station.id));
-    const hasMatchingStaffStation = (staffStations ?? []).some((station) =>
+    const { data: coverageGrants, error: coverageGrantsError } = await supabase
+      .from("staff_station_coverage_grants")
+      .select("station_id")
+      .eq("staff_id", staffId)
+      .is("revoked_at", null)
+      .gt("expires_at", new Date().toISOString());
+    if (coverageGrantsError) throw coverageGrantsError;
+    const coverageGrantIds = new Set((coverageGrants ?? []).map((grant) => grant.station_id));
+    const { data: grantedStations, error: grantedStationsError } = coverageGrantIds.size > 0
+      ? await supabase
+        .from("stations")
+        .select("id, category")
+        .in("id", [...coverageGrantIds])
+        .eq("is_active", true)
+        .eq("is_out_of_service", false)
+      : { data: [], error: null };
+    if (grantedStationsError) throw grantedStationsError;
+    const staffStationIds = new Set([
+      ...(staffStations ?? []).map((station) => station.id),
+      ...coverageGrantIds,
+    ]);
+    const hasMatchingStaffStation = [
+      ...(staffStations ?? []),
+      ...(grantedStations ?? []),
+    ].some((station) =>
       stationMatchesService(station.category, String(service?.category ?? ""))
     );
     const explicitlyAssigned = item.assigned_staff_id === user.id
+      || item.preferred_staff_id === user.id
       || entry?.preferred_staff_id === user.id
       || entry?.assigned_staff_id === user.id;
+    if (callerProfile.account_role === "staff"
+      && !staffMatchesServicePreference(item.preferred_staff_id, user.id)) {
+      res.status(403).json({ success: false, message: "This service was requested for another staff member." });
+      return;
+    }
     if (callerProfile.account_role === "staff"
       && !explicitlyAssigned
       && !hasMatchingStaffStation) {
@@ -175,16 +352,67 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       res.status(403).json({ success: false, message: "That staff member is not eligible for this service." });
       return;
     }
+    const { data: activeVisitServices, error: activeVisitError } = await supabase
+      .from("queue_entry_services")
+      .select("assigned_staff_id, customer_service_seat_id, services ( category )")
+      .eq("queue_entry_id", item.queue_entry_id)
+      .neq("id", item.id)
+      .eq("status", "in_service");
+    if (activeVisitError) throw activeVisitError;
+    if (activeVisitServices?.length === 0 && serviceLane(String(service?.category ?? "")) === "nails") {
+      const { data: pendingVisitServices, error: pendingVisitError } = await supabase
+        .from("queue_entry_services")
+        .select("services ( category )")
+        .eq("queue_entry_id", item.queue_entry_id)
+        .neq("id", item.id)
+        .eq("status", "pending");
+      if (pendingVisitError) throw pendingVisitError;
+      const hairServiceStillPending = (pendingVisitServices ?? []).some((pendingItem) => {
+        const pendingService = Array.isArray(pendingItem.services) ? pendingItem.services[0] : pendingItem.services;
+        return serviceLane(String(pendingService?.category ?? "")) === "hair";
+      });
+      if (hairServiceStillPending) {
+        res.status(409).json({
+          success: false,
+          message: "Start the hair service first. The foot/nail service can then run alongside it in the same hair chair.",
+        });
+        return;
+      }
+    }
+    if (activeVisitServices?.length) {
+      const activeHairServices = activeVisitServices.filter((activeItem) => {
+        const activeService = Array.isArray(activeItem.services) ? activeItem.services[0] : activeItem.services;
+        return serviceLane(String(activeService?.category ?? "")) === "hair";
+      });
+      const activeHairService = activeHairServices[0];
+      if (activeVisitServices.length !== 1
+        || !activeHairService
+        || serviceLane(String(service?.category ?? "")) !== "nails"
+        || activeHairService.customer_service_seat_id !== requestedSeatId) {
+        res.status(409).json({
+          success: false,
+          message: "Only one hair service and one foot/nail service can run together, using the same hair chair.",
+        });
+        return;
+      }
+      if (activeHairService.assigned_staff_id === staffId) {
+        res.status(409).json({
+          success: false,
+          message: "Assign a different qualified staff member to the foot/nail service while the hair service is in progress.",
+        });
+        return;
+      }
+    }
     let candidateStations;
 
     if (requestedStationId) {
       const { data, error: stationError } = await supabase
         .from("stations")
-        .select("id, label, category, home_staff_id, is_active")
+        .select("id, label, category, home_staff_id, default_customer_service_seat_id, is_active, is_out_of_service")
         .eq("id", requestedStationId)
         .maybeSingle();
       if (stationError) throw stationError;
-      if (!data || !data.is_active) {
+      if (!data || !data.is_active || data.is_out_of_service) {
         res.status(400).json({ success: false, message: "That station is not available." });
         return;
       }
@@ -193,7 +421,7 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
         res.status(400).json({ success: false, message: "Choose a station that matches this service category." });
         return;
       }
-      if (data.home_staff_id && data.home_staff_id !== staffId) {
+      if (data.home_staff_id && data.home_staff_id !== staffId && !coverageGrantIds.has(data.id)) {
         res.status(403).json({ success: false, message: "That station is assigned to another staff member." });
         return;
       }
@@ -211,8 +439,9 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
           .not("station_id", "is", null),
         supabase
           .from("stations")
-          .select("id, label, category, home_staff_id, is_active")
+          .select("id, label, category, home_staff_id, default_customer_service_seat_id, is_active")
           .eq("is_active", true)
+          .eq("is_out_of_service", false)
           .order("label", { ascending: true }),
       ]);
       if (occupiedError) throw occupiedError;
@@ -237,10 +466,19 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       res.status(403).json({ success: false, message: "Use the station assigned to this staff member." });
       return;
     }
+    candidateStations = candidateStations.filter((station) =>
+      !station.default_customer_service_seat_id
+      || seatValidation.sharedHairSeat
+      || station.default_customer_service_seat_id === requestedSeatId
+    );
+    if (candidateStations.length === 0) {
+      res.status(409).json({ success: false, message: "Use the fixed service seat assigned to this staff member." });
+      return;
+    }
 
     let assignedStation: (typeof candidateStations)[number] | null = null;
     for (const station of candidateStations) {
-      const { error: startError } = await supabase.rpc("start_service_item_and_release_lounge_seat", {
+      const { error: startError } = await userSupabase.rpc("start_service_item_and_release_lounge_seat", {
         p_item_id: item.id,
         p_station_id: station.id,
         p_staff_id: staffId,
@@ -248,13 +486,6 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       if (!startError) {
         assignedStation = station;
         break;
-      }
-      if (startError.code === "23514") {
-        res.status(409).json({
-          success: false,
-          message: "This customer already has a service in progress. Finish it before starting another service.",
-        });
-        return;
       }
       if (startError.code !== "23505" && startError.code !== "23P01") throw startError;
     }
@@ -264,19 +495,53 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       return;
     }
 
-    const sms = await sendQueueSms({
+    const { data: waitOutcome, error: waitOutcomeError } = await supabase
+      .from("queue_entries")
+      .select("created_at, actual_wait_min")
+      .eq("id", item.queue_entry_id)
+      .maybeSingle();
+    if (waitOutcomeError) {
+      console.error("Unable to load queue wait outcome after service start:", waitOutcomeError);
+    } else if (waitOutcome && waitOutcome.actual_wait_min === null) {
+      const actualWaitMinutes = (Date.now() - Date.parse(waitOutcome.created_at)) / 60_000;
+      if (Number.isFinite(actualWaitMinutes) && actualWaitMinutes >= 0) {
+        const { error: waitOutcomeUpdateError } = await supabase
+          .from("queue_entries")
+          .update({ actual_wait_min: actualWaitMinutes })
+          .eq("id", item.queue_entry_id)
+          .is("actual_wait_min", null);
+        if (waitOutcomeUpdateError) {
+          console.error("Unable to save observed queue wait after service start:", waitOutcomeUpdateError);
+        }
+      } else {
+        console.error("Unable to save observed queue wait: queue creation time is invalid.");
+      }
+    }
+
+    const sms = await enqueueQueueSmsOnce({
+      entryId: item.queue_entry_id,
       phone: entry?.contact_number ?? null,
       customerName: entry?.customer_name ?? "there",
-      milestone: "your_turn",
+      milestone: "service_started",
+      eventKey: `service-started:${item.id}`,
       extra: `Please proceed to ${assignedStation.label}.`,
     });
 
+    await writeAuditLog({
+      actorId: user.id,
+      action: "queue.service_started",
+      entityType: "queue_entry_service",
+      entityId: item.id,
+      summary: `Started service at ${assignedStation.label}.`,
+      metadata: { stationId: assignedStation.id, staffId, ticketNumber: entry?.ticket_number },
+    });
     res.json({ success: true, station: assignedStation.label, sms });
   } catch (error) {
     console.error("Start service failed:", error);
     const details = getErrorDetails(error);
     const missingDatabaseFunction = details.code === "PGRST202" || details.code === "42883";
-    res.status(missingDatabaseFunction ? 503 : 500).json({
+    const assignmentConflict = details.code === "23514" || details.code === "23505" || details.code === "23P01";
+    res.status(missingDatabaseFunction ? 503 : assignmentConflict ? 409 : 500).json({
       success: false,
       message: missingDatabaseFunction
         ? "Queue acceptance database functions are not installed. Apply the latest queue migration, then retry."
@@ -289,7 +554,7 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
 
@@ -307,7 +572,7 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
 
     const { data: item, error: itemError } = await supabase
       .from("queue_entry_services")
-      .select("id, status, service_stage, assigned_staff_id, services ( category ), queue_entries ( preferred_staff_id, assigned_staff_id )")
+      .select("id, queue_entry_id, station_id, customer_service_seat_id, status, service_stage, assigned_staff_id, preferred_staff_id, services ( category ), queue_entries ( ticket_number, customer_name, contact_number, preferred_staff_id, assigned_staff_id, arrival_type, appointment_at )")
       .eq("id", req.params.itemId)
       .maybeSingle();
     if (itemError) throw itemError;
@@ -320,36 +585,125 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
       res.status(409).json({ success: false, message: "This service is no longer waiting to start." });
       return;
     }
+    if (entry?.arrival_type === "appointment" && entry.appointment_at) {
+      const appointmentTime = Date.parse(entry.appointment_at);
+      if (Number.isFinite(appointmentTime) && appointmentTime > Date.now()) {
+        res.status(409).json({
+          success: false,
+          message: "This appointment cannot be called before its scheduled time.",
+        });
+        return;
+      }
+    }
+    const requestedSeatId = typeof req.body?.customerServiceSeatId === "string"
+      ? req.body.customerServiceSeatId
+      : "";
+    if (!requestedSeatId) {
+      res.status(400).json({ success: false, message: "Choose a service seat before calling the customer." });
+      return;
+    }
+    const requestedStaffId = profile.account_role === "staff"
+      ? user.id
+      : typeof req.body?.staffId === "string"
+        ? req.body.staffId
+        : null;
+    if (!requestedStaffId) {
+      res.status(400).json({ success: false, message: "Choose an eligible staff member before calling the customer." });
+      return;
+    }
+    const requestedStationId = typeof req.body?.stationId === "string" && req.body.stationId !== "auto"
+      ? req.body.stationId
+      : null;
+    const service = Array.isArray(item.services) ? item.services[0] : item.services;
     if (profile.account_role === "staff") {
-      const service = Array.isArray(item.services) ? item.services[0] : item.services;
       const { data: staffStations, error: stationsError } = await supabase
         .from("stations")
         .select("category")
         .eq("home_staff_id", user.id)
-        .eq("is_active", true);
+        .eq("is_active", true)
+        .eq("is_out_of_service", false);
       if (stationsError) throw stationsError;
       const assignedToStation = (staffStations ?? []).some((station) =>
         stationMatchesService(station.category, String(service?.category ?? ""))
       );
       const explicitlyAssigned = item.assigned_staff_id === user.id
+        || item.preferred_staff_id === user.id
         || entry?.preferred_staff_id === user.id
         || entry?.assigned_staff_id === user.id;
+      if (!staffMatchesServicePreference(item.preferred_staff_id, user.id)) {
+        res.status(403).json({ success: false, message: "This service was requested for another staff member." });
+        return;
+      }
       if (!explicitlyAssigned && !assignedToStation) {
         res.status(403).json({ success: false, message: "This customer is not assigned to you." });
         return;
       }
     }
-    if (item.service_stage === "called") {
+    let fixedSeatId: string | null = null;
+    const fixedSeatStationId = requestedStationId ?? item.station_id;
+    if (fixedSeatStationId) {
+      const { data: station, error: stationError } = await supabase
+        .from("stations")
+        .select("id, category, home_staff_id, default_customer_service_seat_id, is_active, is_out_of_service")
+        .eq("id", fixedSeatStationId)
+        .maybeSingle();
+      if (stationError) throw stationError;
+      if (!station || !station.is_active || station.is_out_of_service) {
+        res.status(409).json({ success: false, message: "The selected station is unavailable." });
+        return;
+      }
+      if (!stationMatchesService(station.category, String(service?.category ?? ""))) {
+        res.status(400).json({ success: false, message: "Choose a station that matches this service category." });
+        return;
+      }
+      if (station.home_staff_id && station.home_staff_id !== requestedStaffId) {
+        res.status(403).json({ success: false, message: "That station is assigned to another staff member." });
+        return;
+      }
+      fixedSeatId = station.default_customer_service_seat_id;
+    } else if (requestedStaffId) {
+      const { data: staffStations, error: stationsError } = await supabase
+        .from("stations")
+        .select("category, default_customer_service_seat_id")
+        .eq("home_staff_id", requestedStaffId)
+        .eq("is_active", true)
+        .eq("is_out_of_service", false);
+      if (stationsError) throw stationsError;
+      const fixedStation = (staffStations ?? []).find((station) =>
+        stationMatchesService(station.category, String(service?.category ?? ""))
+      );
+      fixedSeatId = fixedStation?.default_customer_service_seat_id ?? null;
+    }
+    const seatValidation = await validateServiceSeatAssignment(
+      supabase,
+      requestedSeatId,
+      String(service?.category ?? ""),
+      item.queue_entry_id,
+      item.id,
+    );
+    if (seatValidation.error) {
+      res.status(seatValidation.error.status).json({ success: false, message: seatValidation.error.message });
+      return;
+    }
+    if (fixedSeatId && fixedSeatId !== requestedSeatId && !seatValidation.sharedHairSeat) {
+      res.status(409).json({ success: false, message: "Use the fixed service seat assigned to this staff member." });
+      return;
+    }
+    if (item.service_stage === "called" && item.customer_service_seat_id === requestedSeatId) {
       res.json({ success: true, serviceStage: "called" });
       return;
     }
 
     const { data: updated, error: updateError } = await supabase
       .from("queue_entry_services")
-      .update({ service_stage: "called" })
+      .update({
+        service_stage: "called",
+        customer_service_seat_id: requestedSeatId,
+        customer_seat_reserved_until: null,
+      })
       .eq("id", item.id)
       .eq("status", "pending")
-      .eq("service_stage", "waiting")
+      .eq("service_stage", item.service_stage === "called" ? "called" : "waiting")
       .select("id")
       .maybeSingle();
     if (updateError) throw updateError;
@@ -358,7 +712,32 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
       return;
     }
 
-    res.json({ success: true, serviceStage: "called" });
+    await writeAuditLog({
+      actorId: user.id,
+      action: "queue.customer_called",
+      entityType: "queue_entry_service",
+      entityId: item.id,
+      summary: item.service_stage === "called"
+        ? "Updated a customer's assigned service seat."
+        : "Called a customer to begin a service.",
+      metadata: {
+        serviceStage: "called",
+        serviceSeatId: requestedSeatId,
+        stationId: fixedSeatStationId,
+        reassigned: item.service_stage === "called",
+      },
+    });
+    const sms = await enqueueQueueSmsOnce({
+      entryId: item.queue_entry_id,
+      phone: entry?.contact_number ?? null,
+      customerName: entry?.customer_name ?? "there",
+      milestone: "your_turn",
+      eventKey: item.service_stage === "called"
+        ? `staff-call:${item.id}:${requestedSeatId}:${Date.now()}`
+        : `staff-call:${item.id}`,
+      extra: `Please proceed to your assigned service seat${item.service_stage === "called" ? " (updated)" : ""}. Ticket Q-${String(entry?.ticket_number ?? "").padStart(3, "0")}.`,
+    });
+    res.json({ success: true, serviceStage: "called", sms });
   } catch (error) {
     console.error("Call customer failed:", error);
     res.status(500).json({
@@ -372,7 +751,7 @@ queueRouter.patch("/service/:itemId/progress", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
 
@@ -390,7 +769,7 @@ queueRouter.patch("/service/:itemId/progress", async (req, res) => {
 
     const { data: item, error: itemError } = await supabase
       .from("queue_entry_services")
-      .select("id, status, assigned_staff_id")
+      .select("id, queue_entry_id, status, assigned_staff_id, queue_entries ( customer_name, contact_number )")
       .eq("id", req.params.itemId)
       .maybeSingle();
     if (itemError) throw itemError;
@@ -417,7 +796,7 @@ queueRouter.patch("/service/:itemId/progress", async (req, res) => {
       .update({ staff_update: message, staff_updated_at: message ? new Date().toISOString() : null })
       .eq("id", item.id)
       .eq("status", "in_service")
-      .select("id")
+      .select("id, staff_updated_at")
       .maybeSingle();
     if (updateError) throw updateError;
     if (!updated) {
@@ -425,7 +804,26 @@ queueRouter.patch("/service/:itemId/progress", async (req, res) => {
       return;
     }
 
-    res.json({ success: true, staffUpdate: message });
+    await writeAuditLog({
+      actorId: user.id,
+      action: "queue.service_progress_updated",
+      entityType: "queue_entry_service",
+      entityId: item.id,
+      summary: "Updated service progress.",
+      metadata: { hasStaffUpdate: Boolean(message) },
+    });
+    const entry = Array.isArray(item.queue_entries) ? item.queue_entries[0] : item.queue_entries;
+    const sms = message
+      ? await enqueueQueueSmsOnce({
+        entryId: item.queue_entry_id,
+        phone: entry?.contact_number ?? null,
+        customerName: entry?.customer_name ?? "there",
+        milestone: "service_progress",
+        eventKey: `service-progress:${item.id}:${updated.staff_updated_at ?? Date.now()}`,
+        extra: message,
+      })
+      : null;
+    res.json({ success: true, staffUpdate: message, sms });
   } catch (error) {
     console.error("Service progress update failed:", error);
     res.status(500).json({
@@ -439,7 +837,7 @@ queueRouter.post("/service/:itemId/complete", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
 
@@ -457,7 +855,7 @@ queueRouter.post("/service/:itemId/complete", async (req, res) => {
 
     const { data: item, error: itemError } = await supabase
       .from("queue_entry_services")
-      .select("id, status, assigned_staff_id")
+      .select("id, queue_entry_id, status, assigned_staff_id, queue_entries ( customer_name, contact_number )")
       .eq("id", req.params.itemId)
       .maybeSingle();
     if (itemError) throw itemError;
@@ -479,7 +877,22 @@ queueRouter.post("/service/:itemId/complete", async (req, res) => {
     });
     if (completeError) throw completeError;
 
-    res.json({ success: true });
+    await writeAuditLog({
+      actorId: user.id,
+      action: "queue.service_completed",
+      entityType: "queue_entry_service",
+      entityId: item.id,
+      summary: "Completed a queue service.",
+    });
+    const entry = Array.isArray(item.queue_entries) ? item.queue_entries[0] : item.queue_entries;
+    const sms = await enqueueQueueSmsOnce({
+      entryId: item.queue_entry_id,
+      phone: entry?.contact_number ?? null,
+      customerName: entry?.customer_name ?? "there",
+      milestone: "service_completed",
+      eventKey: `service-completed:${item.id}`,
+    });
+    res.json({ success: true, sms });
   } catch (error) {
     console.error("Complete service failed:", error);
     res.status(500).json({
@@ -489,12 +902,68 @@ queueRouter.post("/service/:itemId/complete", async (req, res) => {
   }
 });
 
-queueRouter.post("/join", async (req, res) => {
+queueRouter.post("/get-wait-quote", async (req, res) => {
+  const rawServices: unknown = req.body?.services;
+  if (!Array.isArray(rawServices) || rawServices.length === 0) {
+    res.status(400).json({ success: false, message: "Select at least one service to estimate the wait." });
+    return;
+  }
+
+  const requestedServices: { serviceId: string; preferredStaffId: string | null }[] = [];
+  for (const rawService of rawServices) {
+    if (typeof rawService !== "object" || rawService === null) {
+      res.status(400).json({ success: false, message: "Selected services are invalid." });
+      return;
+    }
+    const service = rawService as Record<string, unknown>;
+    if (typeof service.serviceId !== "string" || !service.serviceId.trim()) {
+      res.status(400).json({ success: false, message: "Selected services are invalid." });
+      return;
+    }
+    requestedServices.push({
+      serviceId: service.serviceId.trim(),
+      preferredStaffId: typeof service.preferredStaffId === "string"
+        ? service.preferredStaffId.trim() || null
+        : null,
+    });
+  }
+
+  const serviceById = new Map(requestedServices.map((service) => [service.serviceId, service]));
+  const uniqueServices = [...serviceById.values()];
+  const arrivalType = req.body?.arrivalType;
+  if (arrivalType !== "walk_in" && arrivalType !== "appointment") {
+    res.status(400).json({ success: false, message: "Choose a valid visit type to estimate the wait." });
+    return;
+  }
+
+  try {
+    const wait = await estimateQueueWaitQuote(uniqueServices, arrivalType);
+    res.json({
+      success: true,
+      minutes: wait.ewtMinutes,
+      method: wait.source,
+    });
+  } catch (error) {
+    if (error instanceof WaitQuoteInputError) {
+      res.status(400).json({ success: false, message: error.message });
+      return;
+    }
+    console.error("Queue wait quote failed:", error);
+    res.status(500).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Unable to estimate the queue wait.",
+    });
+  }
+});
+
+queueRouter.post("/join", queueJoinRateLimit, async (req, res) => {
   try {
     let customerName = String(req.body.customerName ?? "").trim();
     let contactNumber = String(req.body.contactNumber ?? "").trim() || null;
+    const marketingConsent = req.body.marketingConsent === true;
+    const source = req.body.source === "kiosk" ? "kiosk" : "qr_mobile";
     let customerAccountId: string | null = null;
-    const user = await getAuthenticatedUser(req);
+    const user = source === "kiosk" ? null : await getAuthenticatedUser(req);
     if (user) {
       const { data: customerAccount, error: accountError } = await getSupabaseAdmin()
         .from("customer_accounts")
@@ -510,8 +979,33 @@ queueRouter.post("/join", async (req, res) => {
     }
     const additionalNotes = String(req.body.additionalNotes ?? "").trim();
     const preferredStaffId = String(req.body.preferredStaffId ?? "").trim() || null;
-    const serviceIds = Array.isArray(req.body.serviceIds) ? req.body.serviceIds.map(String) : [];
-    const source = req.body.source === "kiosk" ? "kiosk" : "qr_mobile";
+    const serviceIds: string[] = Array.isArray(req.body.serviceIds)
+      ? req.body.serviceIds.map((id: unknown) => String(id))
+      : [];
+    const packageId = String(req.body.packageId ?? "").trim() || null;
+    const promoCode = String(req.body.promoCode ?? "").trim();
+    const rawServicePreferences: unknown = req.body.servicePreferences;
+    if (rawServicePreferences !== undefined && !Array.isArray(rawServicePreferences)) {
+      res.status(400).json({ success: false, message: "Service staff preferences are invalid." });
+      return;
+    }
+    const servicePreferences: { serviceId: string; staffId: string }[] = [];
+    for (const rawPreference of Array.isArray(rawServicePreferences) ? rawServicePreferences : []) {
+      if (typeof rawPreference !== "object" || rawPreference === null) {
+        res.status(400).json({ success: false, message: "Service staff preferences are invalid." });
+        return;
+      }
+      const preference = rawPreference as Record<string, unknown>;
+      if (typeof preference.serviceId !== "string" || !preference.serviceId.trim()
+        || typeof preference.staffId !== "string" || !preference.staffId.trim()) {
+        res.status(400).json({ success: false, message: "Service staff preferences are invalid." });
+        return;
+      }
+      servicePreferences.push({
+        serviceId: preference.serviceId.trim(),
+        staffId: preference.staffId.trim(),
+      });
+    }
     let arrivalType = req.body.arrivalType as ArrivalType;
     let priorityType = req.body.priorityType as PriorityType;
     const appointmentAt = req.body.appointmentAt ? String(req.body.appointmentAt) : null;
@@ -525,6 +1019,17 @@ queueRouter.post("/join", async (req, res) => {
       res.status(400).json({
         success: false,
         message: "Enter a valid Philippine mobile number: 11 digits starting with 09.",
+      });
+      return;
+    }
+    if (!customerAccountId && !contactNumber) {
+      res.status(400).json({ success: false, message: "Enter a mobile number so your visit can be identified." });
+      return;
+    }
+    if (marketingConsent && !contactNumber) {
+      res.status(400).json({
+        success: false,
+        message: "A mobile number is required to receive promotional text messages.",
       });
       return;
     }
@@ -571,17 +1076,138 @@ queueRouter.post("/join", async (req, res) => {
     const supabase = getSupabaseAdmin();
     const { data: services, error: servicesError } = await supabase
       .from("services")
-      .select("id, name, price, duration_minutes, is_visible, is_available")
-      .in("id", serviceIds);
+      .select("id, category, name, price, duration_minutes, is_visible, is_available")
+      .in("id", [...new Set(serviceIds)]);
 
     if (servicesError) throw new Error(servicesError.message);
-    const selected = (services ?? []).filter((s) => s.is_visible && s.is_available);
+    const selected = ((services ?? []) as JoinQueueServiceRecord[]).filter((service) => service.is_visible && service.is_available);
     if (selected.length === 0) {
       res.status(400).json({ success: false, message: "The selected services are no longer available." });
       return;
     }
+    if (selected.length !== new Set(serviceIds).size || (!packageId && new Set(serviceIds).size !== serviceIds.length)) {
+      res.status(400).json({ success: false, message: "The selected services are invalid or no longer available." });
+      return;
+    }
 
-    const totalDuration = selected.reduce((sum, s) => sum + Number(s.duration_minutes || 0), 0);
+    let packagePrice: number | null = null;
+    if (packageId) {
+      const { data: packageItem, error: packageError } = await supabase
+        .from("service_packages")
+        .select("id, price, package_type, is_active, service_package_items ( service_id, quantity )")
+        .eq("id", packageId)
+        .maybeSingle();
+      if (packageError) throw new Error(`Unable to load the selected service package: ${packageError.message}`);
+      const packageServiceIds = packageItem?.service_package_items.flatMap((item) =>
+        Array.from({ length: item.quantity }, () => item.service_id),
+      ) ?? [];
+      if (!packageItem || !packageItem.is_active || packageItem.package_type !== "service_bundle"
+        || [...packageServiceIds].sort().join("|") !== [...serviceIds].sort().join("|")) {
+        res.status(400).json({ success: false, message: "The selected service package is no longer available." });
+        return;
+      }
+      packagePrice = Number(packageItem.price);
+      if (!Number.isFinite(packagePrice) || packagePrice < 0) {
+        throw new Error("The selected service package has an invalid price.");
+      }
+    }
+
+    const selectedServiceIds = new Set(selected.map((service) => service.id));
+    const staffByService = new Map<string, string>();
+    for (const preference of servicePreferences) {
+      if (!selectedServiceIds.has(preference.serviceId) || staffByService.has(preference.serviceId)) {
+        res.status(400).json({ success: false, message: "Service staff preferences do not match the selected services." });
+        return;
+      }
+      staffByService.set(preference.serviceId, preference.staffId);
+    }
+    const firstSelectedService = selected.find((service) => service.id === serviceIds[0]);
+    if (preferredStaffId && firstSelectedService && !staffByService.has(firstSelectedService.id)) {
+      staffByService.set(firstSelectedService.id, preferredStaffId);
+    }
+
+    const preferredStaffIds = [...new Set(staffByService.values())];
+    if (preferredStaffIds.length > 0) {
+      const { data: preferredStaff, error: preferredStaffError } = await supabase
+        .from("profiles")
+        .select("id, account_role, staff_role, is_active")
+        .in("id", preferredStaffIds);
+      if (preferredStaffError) throw new Error(preferredStaffError.message);
+      const preferredStaffById = new Map((preferredStaff ?? []).map((staff) => [staff.id, staff]));
+      for (const [serviceId, staffId] of staffByService) {
+        const service = selected.find((item) => item.id === serviceId);
+        const staff = preferredStaffById.get(staffId);
+        if (!service || !staff || !staff.is_active
+          || !["staff", "admin"].includes(staff.account_role)
+          || (staff.account_role === "admin" && !hasStaffRole(staff.staff_role, "hairstylist"))
+          || !staffCanPerformCategory(staff.staff_role, service.category)) {
+          res.status(400).json({ success: false, message: "A selected staff member cannot perform the assigned service." });
+          return;
+        }
+      }
+    }
+
+    const orderedServices: JoinQueueServiceRecord[] = serviceIds.map((serviceId: string) =>
+      selected.find((service: JoinQueueServiceRecord) => service.id === serviceId)!);
+    const basePrices: number[] = orderedServices.map((service) => Number(service.price || 0));
+    const originalLinePrices: number[] = packagePrice === null
+      ? basePrices.map((price) => Math.round(price * 100) / 100)
+      : allocateServicePrices(packagePrice, basePrices);
+    const originalPrice = Math.round(originalLinePrices.reduce((sum, price) => sum + price, 0) * 100) / 100;
+    const totalDuration = orderedServices.reduce((sum, service) => sum + Number(service.duration_minutes || 0), 0);
+    const promotionQuote = promoCode
+      ? await resolvePromotionCodeQuote(supabase, {
+        promoCode,
+        serviceIds,
+        packageId,
+        contactNumber,
+      })
+      : null;
+    const priceLines: PromotionPriceLine[] = promotionQuote?.lines ?? orderedServices.map((service, index) => ({
+      serviceId: service.id,
+      serviceName: service.name,
+      originalPrice: originalLinePrices[index],
+      discountAmount: 0,
+      finalPrice: originalLinePrices[index],
+    }));
+    const discountAmount = promotionQuote?.discountAmount ?? 0;
+    const finalPrice = promotionQuote?.finalPrice ?? originalPrice;
+    let predictedWaitMinutes: number | null = null;
+    let waitPredictionSource: "application_fallback" | "mlr_model" | "unavailable" = "unavailable";
+    let waitCaptureWarning: string | null = null;
+    try {
+      const waitQuote = await estimateQueueWaitQuote(
+        orderedServices.map((service) => ({
+          serviceId: service.id,
+          preferredStaffId: staffByService.get(service.id) ?? null,
+        })),
+        effectiveArrival,
+      );
+      predictedWaitMinutes = waitQuote.ewtMinutes;
+      waitPredictionSource = waitQuote.source;
+    } catch (error) {
+      console.error("Queue wait prediction snapshot failed during join:", error);
+      waitCaptureWarning = "This visit's wait estimate could not be saved for accuracy reporting.";
+    }
+
+    const customerDeviceHash = source === "kiosk"
+      ? null
+      : hashCustomerDeviceToken(req.body.customerDeviceToken);
+    const { data: customerIdentityId, error: customerIdentityError } = await supabase.rpc(
+      "get_or_create_customer_identity",
+      {
+        p_customer_account_id: customerAccountId,
+        p_phone_number: contactNumber,
+      },
+    );
+    if (customerIdentityError) throw customerIdentityError;
+    if (typeof customerIdentityId !== "string") {
+      throw new Error("Customer identity lookup returned an invalid response.");
+    }
+
+    if (marketingConsent && contactNumber) {
+      await saveMarketingSmsPreference(contactNumber, true, "queue_join");
+    }
 
     const { data: queueEntry, error: queueError } = await supabase
       .from("queue_entries")
@@ -589,13 +1215,28 @@ queueRouter.post("/join", async (req, res) => {
         customer_name: customerName,
         contact_number: contactNumber,
         customer_account_id: customerAccountId,
+        customer_identity_id: customerIdentityId,
+        customer_device_hash: customerDeviceHash,
         join_channel: source === "kiosk" ? "kiosk" : "qr",
+        ...(promotionQuote ? {
+          service_package_id: packageId,
+          promotion_id: promotionQuote.promotionId,
+          promo_code: promotionQuote.promoCode,
+          promotion_name: promotionQuote.promotionName,
+          promotion_discount_type: promotionQuote.discountType === "percent" ? "percentage" : promotionQuote.discountType,
+          promotion_discount_value: promotionQuote.discountValue,
+          discount_percentage: promotionQuote.discountPercentage,
+          original_price: originalPrice,
+          discount_amount: discountAmount,
+          final_price: finalPrice,
+        } : {}),
         preferred_staff_id: preferredStaffId,
         priority_type: priorityType,
         arrival_type: effectiveArrival,
         appointment_at: scheduledAppointmentAt,
         status,
         estimated_duration: totalDuration,
+        predicted_wait_min: predictedWaitMinutes,
         additional_notes: notesForEntry || null,
       })
       .select("id, ticket_number, customer_name, contact_number, preferred_staff_id, priority_type, arrival_type, appointment_at, status, estimated_duration, additional_notes, position, created_at")
@@ -619,12 +1260,36 @@ queueRouter.post("/join", async (req, res) => {
       throw new Error(queueError.message || "Unable to join the queue.");
     }
 
-    const queueServiceRows = selected.map((service) => ({
-      queue_entry_id: queueEntry.id,
-      service_id: service.id,
-      price: Number(service.price || 0),
-      estimated_duration: Number(service.duration_minutes || 0),
-    }));
+    const priceLinesByService = new Map<string, PromotionPriceLine[]>();
+    for (const priceLine of priceLines) {
+      const currentLines = priceLinesByService.get(priceLine.serviceId) ?? [];
+      currentLines.push(priceLine);
+      priceLinesByService.set(priceLine.serviceId, currentLines);
+    }
+    const serviceLineOffsets = new Map<string, number>();
+    const queueServiceRows = orderedServices.map((service) => {
+      const lineOffset = serviceLineOffsets.get(service.id) ?? 0;
+      const line = priceLinesByService.get(service.id)?.[lineOffset];
+      serviceLineOffsets.set(service.id, lineOffset + 1);
+      const servicePrice = line?.finalPrice ?? Number(service.price || 0);
+      const row = {
+        queue_entry_id: queueEntry.id,
+        service_id: service.id,
+        price: servicePrice,
+        estimated_duration: Number(service.duration_minutes || 0),
+        preferred_staff_id: staffByService.get(service.id) ?? null,
+      };
+      return promotionQuote ? {
+        ...row,
+        original_price: line?.originalPrice ?? Number(service.price || 0),
+        discount_amount: line?.discountAmount ?? 0,
+        discount_percentage: promotionQuote.discountPercentage,
+        promotion_id: promotionQuote.promotionId,
+        promo_code: promotionQuote.promoCode,
+        promotion_name: promotionQuote.promotionName,
+        final_price: servicePrice,
+      } : row;
+    });
 
     const { error: queueServicesError } = await supabase
       .from("queue_entry_services")
@@ -665,13 +1330,56 @@ queueRouter.post("/join", async (req, res) => {
       throw new Error(`Unable to assign customer service seats: ${customerSeatsError.message}`);
     }
 
-    const { data: loungeSeatLabel, error: loungeSeatError } = await supabase.rpc(
-      "assign_waiting_seat",
-      { p_entry_id: queueEntry.id }
-    );
-    if (loungeSeatError) {
+    const { data: entryServices, error: entryServicesError } = await supabase
+      .from("queue_entry_services")
+      .select("id, station_id, assigned_staff_id, preferred_staff_id, services ( category )")
+      .eq("queue_entry_id", queueEntry.id);
+    if (entryServicesError) {
       await supabase.from("queue_entries").delete().eq("id", queueEntry.id);
-      throw loungeSeatError;
+      throw entryServicesError;
+    }
+    const { data: stations, error: stationsError } = await supabase
+      .from("stations")
+      .select("id, category, home_staff_id, default_customer_service_seat_id, is_active, is_out_of_service");
+    if (stationsError) {
+      await supabase.from("queue_entries").delete().eq("id", queueEntry.id);
+      throw stationsError;
+    }
+
+    const stationById = new Map((stations ?? []).map((station) => [station.id, station]));
+    for (const serviceItem of entryServices ?? []) {
+      const service = Array.isArray(serviceItem.services) ? serviceItem.services[0] : serviceItem.services;
+      const serviceCategory = String(service?.category ?? "");
+      const itemStation = serviceItem.station_id ? stationById.get(serviceItem.station_id) : undefined;
+      const assignedStaffId = serviceItem.assigned_staff_id ?? serviceItem.preferred_staff_id;
+      const staffStation = assignedStaffId
+        ? (stations ?? []).find((station) =>
+          station.home_staff_id === assignedStaffId
+          && station.is_active
+          && !station.is_out_of_service
+          && stationMatchesService(station.category, serviceCategory)
+        )
+        : undefined;
+      const seatStation = itemStation?.default_customer_service_seat_id
+        && itemStation.is_active
+        && !itemStation.is_out_of_service
+        ? itemStation
+        : staffStation;
+      const fixedSeatId = seatStation?.default_customer_service_seat_id;
+      if (!seatStation || !fixedSeatId
+        || !serviceSeatMatches(serviceCategory, seatStation.category, "")) continue;
+      const { error: fixedSeatError } = await supabase
+        .from("queue_entry_services")
+        .update({
+          customer_service_seat_id: fixedSeatId,
+          customer_seat_reserved_until: null,
+        })
+        .eq("id", serviceItem.id)
+        .eq("queue_entry_id", queueEntry.id);
+      if (fixedSeatError) {
+        await supabase.from("queue_entries").delete().eq("id", queueEntry.id);
+        throw new Error(`Unable to assign the staff member's fixed service seat: ${fixedSeatError.message}`);
+      }
     }
 
     const { data: assignedItems, error: assignedItemsError } = await supabase
@@ -703,20 +1411,81 @@ queueRouter.post("/join", async (req, res) => {
       }
     }
 
-    const wait = await estimateEntryWait(queueEntry.id, config.crowdThreshold);
-    const sms = await sendQueueSms({
-      phone: contactNumber,
-      customerName,
-      milestone: "joined",
-      extra: [
-        `Ticket ${queueEntry.position ?? "pending"}.`,
-        loungeSeatLabel ? `Lounge seat: ${loungeSeatLabel}.` : "No lounge seat is available yet; please ask reception.",
-        assignedSeatLabels.length > 0
-          ? `Service seat${assignedSeatLabels.length > 1 ? "s" : ""}: ${assignedSeatLabels.join(", ")}.`
-          : "No service seat is available yet; please ask reception.",
-        `Est. wait ~${wait.ewtMinutes} min.`,
-      ].join(" "),
-    });
+    if (promotionQuote) {
+      const { error: redemptionError } = await supabase.rpc("redeem_queue_promotion_code", {
+        p_promotion_id: promotionQuote.promotionId,
+        p_queue_entry_id: queueEntry.id,
+        p_promo_code: promotionQuote.promoCode,
+        p_customer_phone: contactNumber,
+        p_discount_percentage: promotionQuote.discountPercentage,
+        p_original_price: promotionQuote.originalPrice,
+        p_discount_amount: promotionQuote.discountAmount,
+        p_final_price: promotionQuote.finalPrice,
+      });
+      if (redemptionError) {
+        await supabase.from("queue_entries").delete().eq("id", queueEntry.id);
+        if (redemptionError.code === "P0001") {
+          res.status(409).json({ success: false, message: redemptionError.message });
+          return;
+        }
+        throw new Error(`Unable to record the promotion redemption: ${redemptionError.message}`);
+      }
+    }
+
+    try {
+      await createCustomerIdentityReviewSuggestions({
+        supabase,
+        queueEntryId: queueEntry.id,
+        customerName,
+        contactNumber: contactNumber ?? "",
+        deviceHash: customerDeviceHash,
+      });
+    } catch (error) {
+      console.error("Customer identity review suggestion creation failed:", error);
+    }
+
+    void Promise.resolve().then(async () => {
+      let wait: Awaited<ReturnType<typeof estimateEntryWait>> | null = null;
+      try {
+        wait = await estimateEntryWait(queueEntry.id);
+      } catch (error) {
+        console.error("Queue wait estimate failed after entry creation:", error);
+      }
+      await enqueueQueueSmsOnce({
+        entryId: queueEntry.id,
+        phone: contactNumber,
+        customerName,
+        milestone: "joined",
+        eventKey: `joined:${queueEntry.id}`,
+        extra: [
+          `Ticket ${queueEntry.position ?? "pending"}.`,
+          assignedSeatLabels.length > 0
+            ? `Service seat${assignedSeatLabels.length > 1 ? "s" : ""}: ${assignedSeatLabels.join(", ")}.`
+            : "No service seat is available yet; please ask reception.",
+          wait?.ewtMinutes !== null && wait?.ewtMinutes !== undefined
+            ? `Est. wait ~${wait.ewtMinutes} min.`
+            : "Wait estimate unavailable right now.",
+        ].join(" "),
+      }).catch((error) => console.error("Joined-ticket SMS enqueue failed:", error));
+
+      await writeAuditLog({
+      actorId: null,
+      action: "queue.joined",
+      entityType: "queue_entry",
+      entityId: queueEntry.id,
+      summary: "Customer joined the queue.",
+      metadata: {
+        actorName: customerName,
+        accountRole: user ? "customer" : "anonymous customer",
+        customerUserId: user?.id ?? null,
+        ticketNumber: queueEntry.ticket_number,
+        arrivalType: effectiveArrival,
+        priorityType,
+        serviceCount: orderedServices.length,
+        source,
+      },
+      }).catch((error) => console.error("Joined-ticket audit log failed:", error));
+    }).catch((error) => console.error("Joined-ticket follow-up failed:", error));
 
     res.status(201).json({
       success: true,
@@ -724,13 +1493,20 @@ queueRouter.post("/join", async (req, res) => {
       lateAppointment,
       entry: {
         ...queueEntry,
-        waiting_seat_label: loungeSeatLabel,
         assigned_service_seat_labels: assignedSeatLabels,
       },
-      wait,
-      sms,
+      wait: {
+        ewtMinutes: predictedWaitMinutes,
+        source: waitPredictionSource,
+        accuracyCaptureWarning: waitCaptureWarning,
+      },
+      sms: null,
     });
   } catch (error) {
+    if (error instanceof PromotionCodeError) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
     console.error("Join queue failed:", error);
     res.status(500).json({
       success: false,
@@ -739,12 +1515,19 @@ queueRouter.post("/join", async (req, res) => {
   }
 });
 
+queueRouter.get("/no-show-risk", (_req, res) => {
+  res.status(501).json({
+    success: false,
+    message: "No-show risk predictions are not currently available.",
+  });
+});
+
 queueRouter.get("/:entryId", async (req, res) => {
   const { entryId } = req.params;
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("queue_entries")
-    .select("id, ticket_number, customer_name, status, position, estimated_duration, additional_notes, created_at, contact_number, waiting_seat_id, customer_service_seat_id, queue_entry_services ( id, status, service_stage, station_id, customer_service_seat_id, staff_update, staff_updated_at, started_at, service_started_at, completed_at, services ( name ) )")
+    .select("id, ticket_number, customer_name, status, position, estimated_duration, additional_notes, created_at, contact_number, customer_service_seat_id, promotion_id, queue_entry_services ( id, status, service_stage, station_id, customer_service_seat_id, staff_update, staff_updated_at, started_at, service_started_at, completed_at, services ( name ) )")
     .eq("id", entryId)
     .maybeSingle();
 
@@ -757,18 +1540,27 @@ queueRouter.get("/:entryId", async (req, res) => {
     return;
   }
 
-  let loungeSeatLabel: string | null = null;
-  if (data.waiting_seat_id) {
-    const { data: loungeSeat, error: loungeSeatError } = await supabase
-      .from("waiting_seats")
-      .select("label")
-      .eq("id", data.waiting_seat_id)
+  let promotionSnapshot = {
+    promo_code: null as string | null,
+    promotion_name: null as string | null,
+    promotion_discount_type: null as "percentage" | "fixed" | null,
+    promotion_discount_value: null as number | null,
+    discount_percentage: null as number | null,
+    original_price: null as number | null,
+    discount_amount: 0,
+    final_price: null as number | null,
+  };
+  if (data.promotion_id) {
+    const { data: snapshot, error: snapshotError } = await supabase
+      .from("queue_entries")
+      .select("promo_code, promotion_name, promotion_discount_type, promotion_discount_value, discount_percentage, original_price, discount_amount, final_price")
+      .eq("id", entryId)
       .maybeSingle();
-    if (loungeSeatError) {
-      res.status(500).json({ success: false, message: loungeSeatError.message });
+    if (snapshotError) {
+      res.status(500).json({ success: false, message: snapshotError.message });
       return;
     }
-    loungeSeatLabel = loungeSeat?.label ?? null;
+    if (snapshot) promotionSnapshot = snapshot;
   }
 
   const stationIds = [...new Set((data.queue_entry_services ?? [])
@@ -831,12 +1623,12 @@ queueRouter.get("/:entryId", async (req, res) => {
     peopleAhead = count ?? 0;
   }
 
-  const wait = await estimateEntryWait(entryId, config.crowdThreshold);
+  const wait = await estimateEntryWait(entryId);
   res.json({
     success: true,
     entry: {
       ...data,
-      lounge_seat_label: loungeSeatLabel,
+      ...promotionSnapshot,
       assigned_service_seats: assignedServiceSeats,
     },
     peopleAhead,
@@ -846,7 +1638,22 @@ queueRouter.get("/:entryId", async (req, res) => {
 
 queueRouter.post("/:entryId/cancel", async (req, res) => {
   const { entryId } = req.params;
-  const { error } = await getSupabaseAdmin()
+  const supabase = getSupabaseAdmin();
+  const user = await getAuthenticatedUser(req);
+  const { data: entry, error: entryError } = await supabase
+    .from("queue_entries")
+    .select("id, ticket_number, customer_name")
+    .eq("id", entryId)
+    .maybeSingle();
+  if (entryError) {
+    res.status(500).json({ success: false, message: entryError.message });
+    return;
+  }
+  if (!entry) {
+    res.status(404).json({ success: false, message: "Queue entry not found." });
+    return;
+  }
+  const { error } = await supabase
     .from("queue_entries")
     .update({ status: "cancelled", position: null })
     .eq("id", entryId);
@@ -856,5 +1663,18 @@ queueRouter.post("/:entryId/cancel", async (req, res) => {
     return;
   }
 
+  await writeAuditLog({
+    actorId: null,
+    action: "queue.cancelled",
+    entityType: "queue_entry",
+    entityId: entry.id,
+    summary: "Cancelled a queue entry.",
+    metadata: {
+      actorName: entry.customer_name,
+      accountRole: user ? "customer" : "anonymous customer",
+      customerUserId: user?.id ?? null,
+      ticketNumber: entry.ticket_number,
+    },
+  });
   res.json({ success: true });
 });

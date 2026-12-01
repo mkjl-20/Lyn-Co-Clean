@@ -24,7 +24,7 @@ architectureRouter.get("/", (_req, res) => {
             name: "Customer Mobile Web Interface",
             routes: ["/", "/queue-status/:entryId"],
             accessMethod: "Dynamic QR Code Scan or Direct Web URL",
-            authentication: "Guest by default (no phone mandatory); optional OTP sign-in for saved profile & history",
+            authentication: "Guest by default (no phone mandatory); optional OTP login for saved profile & history",
             features: [
               "Zero-install responsive smartphone interface (FR7)",
               "Guest check-in without mandatory phone number (FR9, FR12)",
@@ -47,7 +47,6 @@ architectureRouter.get("/", (_req, res) => {
               "Group check-in tracking individual member services under a unified party (FR10)",
               "On-screen QR token display and optional backup SMS confirmation (FR13)",
               "Automated and manual session reset to welcome screen (FR36)",
-              "Periodic connectivity heartbeat telemetry to application server (FR50)",
             ],
           },
           {
@@ -59,7 +58,6 @@ architectureRouter.get("/", (_req, res) => {
               "Real-time Estimated Waiting Time (EWT) broadcasting",
               "Auditory chime and visual flashing alerts when tickets transition to in-service",
               "Sub-2-second WebSocket synchronization directly from database WAL stream (NFR2)",
-              "Remote connectivity monitoring and offline alert states (FR50)",
             ],
           },
           {
@@ -95,7 +93,6 @@ architectureRouter.get("/", (_req, res) => {
               "Daily and periodic no-show rate analytics (FR48)",
               "One-click formatted PDF operational report generation (FR47)",
               "Automated scheduled backup verification and point-in-time recovery management (FR49)",
-              "Real-time device connectivity monitoring for all kiosk tablets and TV boards (FR50)",
               "Immutable audit trail capturing all administrative modifications with timestamps (FR52)",
             ],
           },
@@ -145,11 +142,7 @@ architectureRouter.get("/", (_req, res) => {
           },
           {
             name: "Application-Level Analytical Fallback Engine",
-            responsibilities: "Redundant TypeScript implementation of Moving Average + Linear Regression ensuring high operational availability (>= 99.0% uptime per NFR1) during database RPC interruption",
-          },
-          {
-            name: "Device Telemetry & Health Monitor",
-            responsibilities: "Heartbeat tracking for in-store kiosk tablets and TV display devices (FR50)",
+            responsibilities: "Redundant TypeScript implementation of Moving Average + MLR ensuring high operational availability (>= 99.0% uptime per NFR1) during database RPC interruption",
           },
         ],
       },
@@ -189,11 +182,10 @@ architectureRouter.get("/", (_req, res) => {
     },
     algorithms: {
       forecasting: {
-        method: "In-Database Hybrid Analytical Forecasting (PL/pgSQL compute_hybrid_forecast)",
-        formula: "H_t = 0.6 * MA_t + 0.4 * max(0, LR_t)",
+        method: "Moving Average + MLR Analytical Forecasting",
+        formula: "H_t = 0.6 * MA_t + 0.4 * MLR_t",
         movingAverage: "7-period hourly rolling average over historical arrivals to smooth high-frequency noise and capture diurnal cycles",
-        linearRegression: "Ordinary Least Squares trend line (y = mx + b) modeling directional volume trajectory across operating hours",
-        ewtFormula: "EWT = sum(Remaining Service Durations of Waiting Patrons) / max(1, Active On-Duty Stylists)",
+        ewtFormula: "EWT = 0.6 * MA_workload_wait + 0.4 * MLR_wait",
         continuousRetraining: "Rolling 90-day window assimilating actual service start/finish timestamps (FR35) to refine model parameters",
         validationMethod: "Mean Absolute Error (MAE) and Paired Sample t-Test",
       },
@@ -224,7 +216,7 @@ architectureRouter.get("/", (_req, res) => {
       { component: "Database Management", technology: "Supabase PostgreSQL", version: "PostgreSQL 15+", role: "Cloud relational database managing transactions, referential integrity, and JSONB persistence" },
       { component: "Realtime Engine", technology: "Supabase Realtime", version: "WebSockets (WSS) / PostgreSQL CDC", role: "Pushes instantaneous queue state changes to presentation clients without polling" },
       { component: "Authentication & RBAC", technology: "Supabase Auth + RLS", version: "JWT, Row Level Security", role: "Enforces Role-Based Access Control directly at the database engine level" },
-      { component: "Forecasting Engine", technology: "PostgreSQL PL/pgSQL + TypeScript", version: "Stored Procedure + Node.js Fallback", role: "Executes hybrid Moving Average (7-period) and Linear Regression for EWT" },
+      { component: "Forecasting Engine", technology: "PostgreSQL PL/pgSQL + TypeScript", version: "Stored Procedure + Node.js Fallback", role: "Executes Moving Average and MLR for EWT" },
       { component: "SMS Gateway", technology: "Third-Party SMS API", version: "HTTPS REST / JSON API", role: "Transmits transactional SMS alerts (Queue Confirmation, Approaching Turn, Now Serving)" },
       { component: "Web Browsers", technology: "Chromium, Gecko, WebKit", version: "Chrome, Edge, Firefox, Safari", role: "Modern web standards compliant runtimes for cross-platform customer and staff access" },
     ],
@@ -250,10 +242,10 @@ architectureRouter.get("/", (_req, res) => {
     ],
     traceabilityMatrix: [
       { subsystem: "Presentation Layer (Customer Mobile)", technologies: "React 19, TypeScript, Vite, Tailwind CSS", functionalRequirements: ["FR7", "FR9", "FR12", "FR13", "FR14", "FR15", "FR16", "FR17", "FR19", "FR23", "FR24", "FR40"], nonFunctionalRequirements: ["NFR4", "NFR5", "NFR8"] },
-      { subsystem: "Presentation Layer (Kiosk Tablet)", technologies: "React 19, Android Touchscreen UI", functionalRequirements: ["FR8", "FR9", "FR10", "FR13", "FR16", "FR17", "FR36", "FR50"], nonFunctionalRequirements: ["NFR5", "NFR8"] },
-      { subsystem: "Presentation Layer (Salon TV Display)", technologies: "React 19, Android TV / Mini-PC, WebSockets", functionalRequirements: ["FR19", "FR30", "FR50"], nonFunctionalRequirements: ["NFR2", "NFR5", "NFR8"] },
+      { subsystem: "Presentation Layer (Kiosk Tablet)", technologies: "React 19, Android Touchscreen UI", functionalRequirements: ["FR8", "FR9", "FR10", "FR13", "FR16", "FR17", "FR36"], nonFunctionalRequirements: ["NFR5", "NFR8"] },
+      { subsystem: "Presentation Layer (Salon TV Display)", technologies: "React 19, Android TV / Mini-PC, WebSockets", functionalRequirements: ["FR19", "FR30"], nonFunctionalRequirements: ["NFR2", "NFR5", "NFR8"] },
       { subsystem: "Presentation Layer (Staff & Admin Portal)", technologies: "React 19, TypeScript, Chart.js / Tailwind", functionalRequirements: ["FR1-FR6", "FR11", "FR18", "FR25-FR29", "FR31-FR35", "FR37-FR39", "FR41-FR48", "FR51-FR53"], nonFunctionalRequirements: ["NFR1", "NFR5", "NFR8"] },
-      { subsystem: "Application Layer (Express REST Server)", technologies: "Node.js 20+, Express.js 5.x, TypeScript", functionalRequirements: ["FR11", "FR18", "FR21", "FR25", "FR26", "FR27", "FR28", "FR29", "FR33", "FR34", "FR35", "FR38", "FR50"], nonFunctionalRequirements: ["NFR1", "NFR2", "NFR6", "NFR9"] },
+      { subsystem: "Application Layer (Express REST Server)", technologies: "Node.js 20+, Express.js 5.x, TypeScript", functionalRequirements: ["FR11", "FR18", "FR21", "FR25", "FR26", "FR27", "FR28", "FR29", "FR33", "FR34", "FR35", "FR38"], nonFunctionalRequirements: ["NFR1", "NFR2", "NFR6", "NFR9"] },
       { subsystem: "Application Layer (Notification Engine)", technologies: "Node.js, HTTPS REST, SMS Gateway API", functionalRequirements: ["FR13", "FR22"], nonFunctionalRequirements: ["NFR2", "NFR4"] },
       { subsystem: "Application Layer (Express API)", technologies: "Node.js, Express.js, TypeScript", functionalRequirements: ["FR1", "FR53"], nonFunctionalRequirements: ["NFR1", "NFR4"] },
       { subsystem: "Data Layer (PostgreSQL Database Engine)", technologies: "Supabase PostgreSQL 15+, RLS, Tables", functionalRequirements: ["FR1-FR5", "FR10", "FR32", "FR37", "FR39", "FR49", "FR51", "FR52"], nonFunctionalRequirements: ["NFR1", "NFR4", "NFR6"] },

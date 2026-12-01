@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,7 +18,8 @@ export const config = {
   smsGatewayUrl: process.env.SMS_GATEWAY_URL ?? "",
   smsApiKey: process.env.SMS_API_KEY ?? "",
   crowdThreshold: Number(process.env.CROWD_THRESHOLD ?? 8),
-  backupDirectory: process.env.LYNQ_BACKUP_DIR?.trim() ?? "",
+  backupDirectory: process.env.LYNQ_BACKUP_DIR?.trim() || path.join(homedir(), ".lynq", "backups"),
+  backupDirectoryIsDefault: !process.env.LYNQ_BACKUP_DIR?.trim(),
   backupTime: process.env.LYNQ_BACKUP_TIME ?? "20:30",
   backupTimeZone: process.env.LYNQ_BACKUP_TIME_ZONE ?? "Asia/Manila",
   salonName: "Lyn & Co Salon and Spa",

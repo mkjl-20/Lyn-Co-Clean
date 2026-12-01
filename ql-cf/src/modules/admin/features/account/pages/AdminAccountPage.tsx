@@ -3,10 +3,19 @@ import { AccountProfilePage } from "@/shared/components/AccountProfilePage";
 export function AdminAccountPage() {
   return (
     <AccountProfilePage
-      portalLabel="LynQ Admin"
+      portalLabel="Lyn & Co Admin"
       passwordPath="/lyn-co/admin/change-password"
-      backPath="/lyn-co/admin"
+      profileKind="admin"
+      accessTitle="Admin tools"
       settingsPath="/lyn-co/admin/module/settings-branding"
+      quickLinks={[
+        { label: "Queue control", path: "/lyn-co/admin/queue" },
+        { label: "Analytics & forecast", path: "/lyn-co/admin/analytics" },
+        { label: "Staff management", path: "/lyn-co/admin/staff" },
+      ]}
+      activityPath="/lyn-co/admin/module/audit-logs"
+      wideLayout
+      removeCoverBackground
     />
   );
 }

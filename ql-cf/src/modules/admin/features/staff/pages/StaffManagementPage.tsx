@@ -6,35 +6,46 @@ import { PasswordVisibilityButton } from "../../../../../shared/components/Passw
 import { StatusBadge } from "../../../../../shared/components/StatusBadge";
 import { MoreVertical } from "lucide-react";
 import { useFeedback } from "../../../../../shared/components/FeedbackContext";
+import { formatStaffRoles, parseStaffRoles, type StaffJobRole } from "@/shared/lib/staffRoles";
+import { PhilippinePhoneInput } from "@/shared/components/PhilippinePhoneInput";
+import { normalizePhilippinePhoneInput } from "@/shared/lib/philippinePhone";
 
-type StaffRole =
-  | "receptionist"
-  | "hairstylist"
-  | "nail_technician"
-  | "manicurist"
-  | "pedicurist";
+type StaffRole = StaffJobRole;
+
+const STAFF_ROLE_OPTIONS: Array<{ value: StaffRole; label: string }> = [
+  { value: "hairstylist", label: "Hairstylist" },
+  { value: "nail_technician", label: "Nail Technician" },
+  { value: "pedicurist", label: "Pedicurist" },
+  { value: "receptionist", label: "Receptionist" },
+];
 
 interface Staff {
   id: string;
   username: string;
+  email: string;
   full_name: string;
   account_role: "admin" | "staff";
-  staff_role: StaffRole | null;
+  staff_role: string | null;
+  contact_phone: string | null;
   is_active: boolean;
 }
 
 interface CreateStaffForm {
   username: string;
+  email: string;
+  contact_phone: string;
   full_name: string;
-  staff_role: StaffRole;
+  staff_roles: StaffRole[];
   password: string;
   confirm_password: string;
 }
 
 const initialForm: CreateStaffForm = {
   username: "",
+  email: "",
+  contact_phone: "",
   full_name: "",
-  staff_role: "hairstylist",
+  staff_roles: ["hairstylist"],
   password: "",
   confirm_password: "",
 };
@@ -66,7 +77,8 @@ export default function StaffManagementPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
   const [editFullName, setEditFullName] = useState("");
-  const [editStaffRole, setEditStaffRole] = useState<StaffRole>("hairstylist");
+  const [editContactPhone, setEditContactPhone] = useState("");
+  const [editStaffRoles, setEditStaffRoles] = useState<StaffRole[]>(["hairstylist"]);
   const [isSavingStaff, setIsSavingStaff] = useState(false);
   const [openStaffActionsId, setOpenStaffActionsId] = useState<string | null>(null);
 
@@ -74,37 +86,14 @@ export default function StaffManagementPage() {
   // LOAD STAFF
   // ==========================================
 
-  const loadStaff = async () => {
-    setLoadingStaff(true);
-    setError("");
+  const requestStaff = async (): Promise<Staff[]> => {
+    const { staff } = await apiRequest<{ staff: Staff[] }>("/api/admin/staff");
+    return staff;
+  };
 
+  const fetchStaff = async () => {
     try {
-      const {
-        data,
-        error: fetchError,
-      } = await supabase
-        .from("profiles")
-        .select(
-          "id, username, full_name, account_role, staff_role, is_active"
-        )
-        .eq("account_role", "staff")
-        .order("created_at", {
-          ascending: false,
-        });
-
-      if (fetchError) {
-        console.error(
-          "Failed to load staff:",
-          fetchError
-        );
-
-        throw new Error(
-          fetchError.message ||
-            "Unable to load staff accounts."
-        );
-      }
-
-      setStaff((data ?? []) as Staff[]);
+      setStaff(await requestStaff());
     } catch (err) {
       console.error(err);
 
@@ -118,12 +107,38 @@ export default function StaffManagementPage() {
     }
   };
 
+  const loadStaff = async () => {
+    setLoadingStaff(true);
+    setError("");
+    await fetchStaff();
+  };
+
   // ==========================================
   // LOAD STAFF WHEN PAGE OPENS
   // ==========================================
 
   useEffect(() => {
-    loadStaff();
+    let isCurrent = true;
+    void requestStaff()
+      .then((staff) => {
+        if (isCurrent) setStaff(staff);
+      })
+      .catch((err: unknown) => {
+        console.error(err);
+        if (isCurrent) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load staff accounts."
+          );
+        }
+      })
+      .finally(() => {
+        if (isCurrent) setLoadingStaff(false);
+      });
+    return () => {
+      isCurrent = false;
+    };
   }, []);
 
   // ==========================================
@@ -141,13 +156,12 @@ export default function StaffManagementPage() {
           .includes(query) ||
         member.username
           .toLowerCase()
-          .includes(query);
+          .includes(query) ||
+        member.email.toLowerCase().includes(query) ||
+        (member.contact_phone ?? "").includes(query);
 
-      const matchesRole =
-        roleFilter === "all" ||
-        (roleFilter === "manicurist"
-          ? ["nail_technician", "manicurist", "pedicurist"].includes(member.staff_role ?? "")
-          : member.staff_role === roleFilter);
+      const memberRoles = parseStaffRoles(member.staff_role);
+      const matchesRole = roleFilter === "all" || memberRoles.includes(roleFilter);
 
       return matchesSearch && matchesRole;
     });
@@ -172,6 +186,19 @@ export default function StaffManagementPage() {
     if (error) {
       setError("");
     }
+  };
+
+  const toggleCreateStaffRole = (role: StaffRole) => {
+    setForm((current) => ({
+      ...current,
+      staff_roles: toggleStaffRole(current.staff_roles, role),
+    }));
+    setError("");
+  };
+
+  const toggleEditStaffRole = (role: StaffRole) => {
+    setEditStaffRoles((current) => toggleStaffRole(current, role));
+    setError("");
   };
 
   // ==========================================
@@ -212,6 +239,7 @@ export default function StaffManagementPage() {
       .trim()
       .toLowerCase();
 
+    const email = form.email.trim().toLowerCase();
     const fullName = form.full_name.trim();
 
     // -------------------------------
@@ -230,8 +258,23 @@ export default function StaffManagementPage() {
       return;
     }
 
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError("Enter a valid staff email address.");
+      return;
+    }
+
     if (!fullName) {
       setError("Full name is required.");
+      return;
+    }
+
+    if (form.contact_phone && !/^09\d{9}$/.test(form.contact_phone)) {
+      setError("Enter a valid Philippine contact number or leave it blank.");
+      return;
+    }
+
+    if (form.staff_roles.length < 1 || form.staff_roles.length > 2) {
+      setError("Choose one or two staff role tags.");
       return;
     }
 
@@ -264,7 +307,7 @@ export default function StaffManagementPage() {
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
       if (!accessToken) {
-        throw new Error("Your admin session has expired. Please sign in again.");
+        throw new Error("Your admin session has expired. Please log in again.");
       }
 
       console.log(
@@ -272,7 +315,7 @@ export default function StaffManagementPage() {
         {
           username,
           fullName,
-          staffRole: form.staff_role,
+          staffRoles: form.staff_roles,
         }
       );
 
@@ -280,8 +323,10 @@ export default function StaffManagementPage() {
         method: "POST",
         body: JSON.stringify({
           username,
+          email,
+          contact_phone: form.contact_phone || null,
           full_name: fullName,
-          staff_role: form.staff_role,
+          staff_roles: form.staff_roles,
           password: form.password,
         }),
         headers: {
@@ -305,9 +350,9 @@ export default function StaffManagementPage() {
       setForm(initialForm);
 
       setSuccess(
-        `${fullName} was successfully added as a ${formatStaffRole(
-          form.staff_role
-        )}.${data.warning ? ` ${data.warning}` : ""}`
+        `${fullName} was added as a ${formatStaffRoles(
+          form.staff_roles.join(",")
+        )}. Share the temporary password separately.`
       );
     } catch (err) {
       console.error(
@@ -329,7 +374,10 @@ export default function StaffManagementPage() {
     setError("");
     setEditingStaff(member);
     setEditFullName(member.full_name);
-    setEditStaffRole(normalizeStaffRole(member.staff_role));
+    setEditContactPhone(normalizePhilippinePhoneInput(member.contact_phone ?? ""));
+    setEditStaffRoles(parseStaffRoles(member.staff_role).length > 0
+      ? parseStaffRoles(member.staff_role)
+      : ["hairstylist"]);
   };
 
   const handleUpdateStaff = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -341,6 +389,14 @@ export default function StaffManagementPage() {
       setError("Enter a staff name between 1 and 120 characters.");
       return;
     }
+    if (editContactPhone && !/^09\d{9}$/.test(editContactPhone)) {
+      setError("Enter a valid Philippine contact number or leave it blank.");
+      return;
+    }
+    if (editStaffRoles.length < 1 || editStaffRoles.length > 2) {
+      setError("Choose one or two staff role tags.");
+      return;
+    }
 
     setIsSavingStaff(true);
     setError("");
@@ -348,7 +404,11 @@ export default function StaffManagementPage() {
     try {
       await apiRequest<{ success: boolean }>(`/api/admin/staff/${editingStaff.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ full_name: fullName, staff_role: editStaffRole }),
+        body: JSON.stringify({
+          full_name: fullName,
+          staff_roles: editStaffRoles,
+          contact_phone: editContactPhone || null,
+        }),
       });
       setEditingStaff(null);
       setSuccess(`Updated staff account for ${fullName}.`);
@@ -387,7 +447,7 @@ export default function StaffManagementPage() {
   const handleResetStaffPassword = async (member: Staff) => {
     if (!await confirm({
       title: "Reset staff password",
-      message: `Reset ${member.full_name}'s password? Their current password will stop working and they must choose a new one at next sign-in.`,
+      message: `Reset ${member.full_name}'s password? Their current password will stop working and they must choose a new one the next time they log in.`,
       confirmLabel: "Reset password",
       destructive: true,
     })) return;
@@ -402,7 +462,7 @@ export default function StaffManagementPage() {
       }>(`/api/admin/staff/${member.id}/password-reset`, { method: "POST" });
       setSuccess(`${result.message}${result.warning ? ` ${result.warning}` : ""}`);
       window.alert(
-        `Temporary password for ${member.username}:\n\n${result.temporaryPassword}\n\nShare it securely. It will only be shown once and must be changed at next sign-in.`,
+        `Temporary password for ${member.username}:\n\n${result.temporaryPassword}\n\nShare it securely. It will only be shown once and must be changed the next time they log in.`,
       );
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to reset the staff password.");
@@ -446,48 +506,25 @@ export default function StaffManagementPage() {
           PAGE HEADER
       ====================================== */}
 
-      <div className="shrink-0">
-
-        <div className="mx-auto max-w-6xl px-4 py-2 sm:px-6">
-
-          <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="
-                inline-flex items-center justify-center
-                gap-2 rounded-lg
-                dashboard-primary-action px-4 py-2
-                text-sm font-semibold
-                shadow-sm
-                transition
-                hover:shadow-md
-                focus:outline-none
-                focus:ring-2
-                focus:ring-sage-light
-                disabled:cursor-not-allowed
-                disabled:opacity-50
-              "
-            >
-              <span className="text-lg leading-none">
-                +
-              </span>
-
-                Add staff
-            </button>
-
-          </div>
-
+      <header className="admin-page-heading mx-auto flex w-full max-w-6xl shrink-0 items-end justify-between gap-3 px-4 py-3 sm:px-6">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Staff management</h1>
         </div>
+      </header>
 
-      </div>
+      {!showCreateModal && !editingStaff && (
+        <div className="admin-floating-actions">
+          <button type="button" onClick={openCreateModal} className="dashboard-primary-action min-h-11 rounded-lg px-5 text-sm font-semibold">
+            + Create staff account
+          </button>
+        </div>
+      )}
 
       {/* ======================================
           MAIN CONTENT
       ====================================== */}
 
-      <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-y-auto px-4 pb-3 pt-1 sm:px-6">
+      <main className="admin-staff-page admin-scroll-content mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col overflow-y-auto px-4 pb-3 pt-1 sm:px-6">
 
         {/* ====================================
             STAFF TABLE
@@ -558,7 +595,9 @@ export default function StaffManagementPage() {
                 Hairstylist
               </option>
 
-              <option value="manicurist">Nail Technician</option>
+              <option value="nail_technician">Nail Technician</option>
+
+              <option value="pedicurist">Pedicurist</option>
 
               <option value="receptionist">
                 Receptionist
@@ -572,14 +611,10 @@ export default function StaffManagementPage() {
           ================================== */}
 
           {loadingStaff ? (
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
-
-              <div className="mb-3 h-8 w-8 animate-spin rounded-full border-2 border-mist border-t-sage" />
-
-              <p className="text-sm text-gray-500">
-                Loading staff accounts...
-              </p>
-
+            <div role="status" aria-label="Loading staff accounts" className="min-h-0 flex-1 animate-pulse space-y-3 overflow-hidden py-3">
+              {Array.from({ length: 4 }, (_, index) => (
+                <div key={index} aria-hidden="true" className="h-16 rounded-xl border border-mist bg-white" />
+              ))}
             </div>
           ) : (
 
@@ -675,10 +710,10 @@ export default function StaffManagementPage() {
                   ) : (
 
                     filteredStaff.map(
-                      (member) => (
+                      (member, index) => (
                         <tr
                           key={member.id}
-                          className="transition hover:bg-sage-light/30"
+                          className={`transition hover:bg-sage-light/30 ${index % 2 === 0 ? "bg-white" : "bg-gray-50"}`}
                         >
 
                           {/* STAFF */}
@@ -700,6 +735,10 @@ export default function StaffManagementPage() {
                                     member.full_name
                                   }
                                 </p>
+                                <p className="mt-0.5 break-all text-xs text-gray-500">{member.email || "No email address"}</p>
+                                {member.contact_phone && (
+                                  <p className="mt-0.5 text-xs text-gray-500">{member.contact_phone}</p>
+                                )}
 
                               </div>
 
@@ -734,7 +773,7 @@ export default function StaffManagementPage() {
                                 )}
                               `}
                             >
-                              {formatStaffRole(
+                              {formatStaffRoles(
                                 member.staff_role
                               )}
                             </span>
@@ -832,7 +871,7 @@ export default function StaffManagementPage() {
       {editingStaff && (
         createPortal(
           <div
-            className="fixed inset-0 z-[110] flex items-center justify-center bg-ink/50 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-[110] flex items-center justify-center bg-[var(--app-canvas)] p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget && !isSavingStaff) setEditingStaff(null);
             }}
@@ -857,18 +896,31 @@ export default function StaffManagementPage() {
                   />
                 </div>
                 <div>
-                  <label htmlFor="edit-staff-role" className="mb-1 block text-sm font-medium text-ink">Staff role</label>
-                  <select
-                    id="edit-staff-role"
-                    value={editStaffRole}
-                    onChange={(event) => setEditStaffRole(event.target.value as StaffRole)}
-                    className="w-full rounded-lg border border-mist px-3 py-2 text-sm text-ink outline-none focus:border-sage"
-                  >
-                    <option value="hairstylist">Hairstylist</option>
-                    <option value="manicurist">Nail Technician</option>
-                    <option value="receptionist">Receptionist</option>
-                  </select>
+                  <label htmlFor="edit-staff-phone" className="mb-1 block text-sm font-medium text-ink">Contact phone (optional)</label>
+                  <PhilippinePhoneInput
+                    id="edit-staff-phone"
+                    value={editContactPhone}
+                    onChange={setEditContactPhone}
+                  />
+                  <p className="mt-1 text-xs text-gray-500">Contact information only; not used for login or SMS.</p>
                 </div>
+                <fieldset>
+                  <legend className="mb-2 block text-sm font-medium text-ink">Staff role tags (choose up to 2)</legend>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {STAFF_ROLE_OPTIONS.map((role) => (
+                      <label key={role.value} className="flex items-center gap-2 rounded-lg border border-mist px-3 py-2 text-sm text-ink">
+                        <input
+                          type="checkbox"
+                          checked={editStaffRoles.includes(role.value)}
+                          disabled={!editStaffRoles.includes(role.value) && editStaffRoles.length >= 2}
+                          onChange={() => toggleEditStaffRole(role.value)}
+                          className="size-4 accent-sage-deep"
+                        />
+                        {role.label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
                 {error && <p role="alert" className="text-sm text-clay">{error}</p>}
                 <div className="flex justify-end gap-2 pt-2">
                   <button
@@ -936,29 +988,12 @@ export default function StaffManagementPage() {
 
             <div className="flex items-start justify-between border-b border-mist px-4 py-3.5">
 
-              <div className="flex items-center gap-2.5">
-
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sage-light text-base text-sage-deep">
-                  +
-                </div>
-
-                <div>
-
-                  <h2
-                    id="create-staff-title"
-                    className="font-display text-lg font-semibold text-ink"
-                  >
-                    Create Staff Account
-                  </h2>
-
-                  <p className="mt-1 text-xs text-gray-500">
-                    Add a new staff member to
-                    the system.
-                  </p>
-
-                </div>
-
-              </div>
+                <h2
+                  id="create-staff-title"
+                  className="font-display text-lg font-semibold text-ink"
+                >
+                  Add staff
+                </h2>
 
               <button
                 type="button"
@@ -989,9 +1024,7 @@ export default function StaffManagementPage() {
 
                 <div className="mb-5">
 
-                  <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-sage">
-                    Account Information
-                  </h3>
+                  <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-sage">Account</h3>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 
@@ -1039,12 +1072,43 @@ export default function StaffManagementPage() {
                         "
                       />
 
-                      <p className="mt-1.5 text-[11px] text-gray-400">
-                        Used for staff login.
-                      </p>
+                    </div>
 
                     </div>
 
+                    <div>
+                      <label
+                        htmlFor="staff_email"
+                        className="mb-1.5 block text-xs font-semibold text-ink"
+                      >
+                        Email address
+                        <span className="ml-1 text-clay">*</span>
+                      </label>
+                      <input
+                        id="staff_email"
+                        name="email"
+                        type="email"
+                        value={form.email}
+                        onChange={handleChange}
+                        placeholder="maria@example.com"
+                        autoComplete="email"
+                        disabled={loading}
+                        className="w-full rounded-lg border border-mist bg-white px-3 py-2 text-sm text-ink outline-none transition placeholder:text-gray-400 focus:border-sage focus:ring-2 focus:ring-sage-light disabled:bg-gray-50"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="staff_contact_phone"
+                        className="mb-1.5 block text-xs font-semibold text-ink"
+                      >
+                        Contact phone (optional)
+                      </label>
+                      <PhilippinePhoneInput
+                        id="staff_contact_phone"
+                        value={form.contact_phone}
+                        onChange={(contact_phone) => setForm((current) => ({ ...current, contact_phone }))}
+                      />
                     </div>
 
                     {/* FULL NAME */}
@@ -1100,48 +1164,27 @@ export default function StaffManagementPage() {
 
                 <div className="mb-5">
 
-                  <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-sage">
-                    Staff Assignment
-                  </h3>
+                  <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-sage">Role</h3>
 
-                  <div>
-
-                    <label
-                      htmlFor="staff_role"
-                      className="mb-1.5 block text-xs font-semibold text-ink"
-                    >
-                      Staff Role
-                      <span className="ml-1 text-clay">
-                        *
-                      </span>
-                    </label>
-
-                    <select
-                      id="staff_role"
-                      name="staff_role"
-                      value={
-                        form.staff_role
-                      }
-                      onChange={
-                        handleChange
-                      }
-                      disabled={loading}
-                      className="dashboard-filter-control w-full outline-none focus:border-sage focus:ring-2 focus:ring-sage-light disabled:bg-gray-50"
-                    >
-
-                      <option value="hairstylist">
-                        Hairstylist
-                      </option>
-
-                      <option value="manicurist">Nail Technician</option>
-
-                      <option value="receptionist">
-                        Receptionist
-                      </option>
-
-                    </select>
-
-                  </div>
+                  <fieldset disabled={loading} className="mb-5">
+                    <legend className="mb-2 text-xs font-semibold text-ink">
+                    Staff role <span className="text-clay">*</span>
+                    </legend>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {STAFF_ROLE_OPTIONS.map((role) => (
+                        <label key={role.value} className="flex items-center gap-2 rounded-lg border border-mist px-3 py-2 text-sm text-ink">
+                          <input
+                            type="checkbox"
+                            checked={form.staff_roles.includes(role.value)}
+                            disabled={!form.staff_roles.includes(role.value) && form.staff_roles.length >= 2}
+                            onChange={() => toggleCreateStaffRole(role.value)}
+                            className="size-4 accent-sage-deep"
+                          />
+                          {role.label}
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
 
                 </div>
 
@@ -1149,9 +1192,7 @@ export default function StaffManagementPage() {
 
                 <div>
 
-                  <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-sage">
-                    Security
-                  </h3>
+                  <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-sage">Password</h3>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 
@@ -1222,24 +1263,6 @@ export default function StaffManagementPage() {
                       </div>
 
                     </div>
-
-                  </div>
-
-                  {/* SECURITY NOTE */}
-
-                  <div className="mt-3 flex items-center gap-2.5 rounded-lg bg-gray-50 p-2.5">
-
-                    <span className="text-sm">
-                      🔒
-                    </span>
-
-                    <p className="text-[11px] leading-relaxed text-gray-500">
-                      The password is securely
-                      handled by Supabase
-                      Authentication and is
-                      never stored directly
-                      in the staff profile.
-                    </p>
 
                   </div>
 
@@ -1317,28 +1340,10 @@ export default function StaffManagementPage() {
 // HELPER FUNCTIONS
 // ==========================================
 
-function formatStaffRole(
-  role: StaffRole | null
-): string {
-  if (!role) {
-    return "Unassigned";
-  }
-
-  if (role === "manicurist" || role === "pedicurist" || role === "nail_technician") {
-    return "Nail Technician";
-  }
-
-  return role
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (letter) =>
-      letter.toUpperCase()
-    );
-}
-
-function normalizeStaffRole(role: StaffRole | null): StaffRole {
-  return role === "manicurist" || role === "pedicurist" || role === "nail_technician"
-    ? "manicurist"
-    : role ?? "hairstylist";
+function toggleStaffRole(current: StaffRole[], role: StaffRole): StaffRole[] {
+  if (current.includes(role)) return current.filter((value) => value !== role);
+  if (current.length >= 2) return current;
+  return [...current, role];
 }
 
 function getInitials(
@@ -1365,22 +1370,12 @@ function getInitials(
   ).toUpperCase();
 }
 
-function getRoleClasses(
-  role: StaffRole | null
-): string {
-  switch (role) {
-    case "hairstylist":
-      return "bg-sage-light text-sage-deep";
-
-    case "manicurist":
-    case "pedicurist":
-    case "nail_technician":
-      return "bg-info-soft text-info";
-
-    case "receptionist":
-      return "bg-clay-light text-clay";
-
-    default:
-      return "bg-gray-100 text-gray-500";
+function getRoleClasses(role: string | null): string {
+  const roles = parseStaffRoles(role);
+  if (roles.includes("receptionist")) return "bg-clay-light text-clay";
+  if (roles.includes("hairstylist")) return "bg-sage-light text-sage-deep";
+  if (roles.some((item) => item === "nail_technician" || item === "pedicurist")) {
+    return "bg-info-soft text-info";
   }
+  return "bg-gray-100 text-gray-500";
 }

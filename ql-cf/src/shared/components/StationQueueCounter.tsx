@@ -62,7 +62,14 @@ export function StationQueueCounter() {
           </button>
         </div>
       ) : isLoading ? (
-        <p className="mt-1 text-sm text-ink/50" role="status">Loading station counts…</p>
+        <div role="status" aria-label="Loading station counts" className="mt-2 animate-pulse space-y-2">
+          {Array.from({ length: 3 }, (_, index) => (
+            <div key={index} aria-hidden="true" className="flex items-center justify-between border-b border-mist py-2">
+              <span className="h-3 w-1/2 rounded bg-[var(--app-surface-soft)]" />
+              <span className="h-3 w-8 rounded bg-[var(--app-surface-soft)]" />
+            </div>
+          ))}
+        </div>
       ) : (
         <>
           {stations.length === 0 ? (

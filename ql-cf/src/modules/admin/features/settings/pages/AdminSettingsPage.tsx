@@ -38,9 +38,9 @@ const DEFAULT_SETTINGS: SalonSettings = {
 };
 
 const SETTINGS_SECTIONS = [
-  { id: "salon", label: "Salon information", Icon: Store },
-  { id: "theme", label: "Themes", Icon: Palette },
-  { id: "qr", label: "QR code", Icon: Link2 },
+  { id: "salon", label: "Salon information" },
+  { id: "theme", label: "Themes" },
+  { id: "qr", label: "QR code" },
 ] as const;
 
 type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
@@ -255,7 +255,7 @@ export function AdminSettingsPage() {
       setBannerDataUrl(savedSettings.bannerDataUrl);
       setQueueUrl(savedSettings.queueUrl);
       if (isBrandTheme(savedSettings.themeColor)) applyBrandTheme(savedSettings.themeColor);
-      setSuccessMessage("Settings saved. They are now active across the queue and customer updates.");
+      setSuccessMessage("Settings saved. Branding is active in the admin portal.");
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Unable to save settings.");
     } finally {
@@ -268,43 +268,38 @@ export function AdminSettingsPage() {
   return (
     <AdminPageLayout title="Settings & Branding" fullHeight>
       <div className="mt-1 flex min-h-0 flex-1 flex-col">
+        <header className="admin-page-heading mb-3 flex shrink-0 flex-wrap items-end justify-between gap-2">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Settings &amp; branding</h1>
+            <p className="mt-1 text-sm text-[var(--app-ink-muted)]">Manage salon information, themes, and customer access.</p>
+          </div>
+        </header>
         <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-3">
-          <nav aria-label="Settings sections" className="flex min-w-0 flex-wrap items-center gap-1 rounded-xl border border-mist/70 bg-white p-1">
-            {SETTINGS_SECTIONS.map(({ id, label, Icon }) => {
+          <nav role="tablist" aria-label="Settings sections" className="admin-tab-bar min-w-0">
+            {SETTINGS_SECTIONS.map(({ id, label }) => {
               const selected = activeSection === id;
               return (
                 <button
                   key={id}
                   type="button"
+                  role="tab"
+                  id={`settings-tab-${id}`}
+                  aria-selected={selected}
+                  aria-controls={`settings-panel-${id}`}
                   onClick={() => setActiveSection(id)}
-                  aria-current={selected ? "page" : undefined}
-                  className={`flex min-h-10 items-center gap-2 rounded-lg px-3 py-2 text-left transition ${
-                    selected ? "bg-sage-deep text-white" : "text-ink/70 hover:bg-porcelain"
-                  }`}
+                  className="flex min-h-11 items-center justify-center gap-2 px-3 py-2 text-center transition"
                 >
-                  <Icon size={16} aria-hidden="true" className="shrink-0" />
                   <span className="truncate text-xs font-semibold">{label}</span>
                 </button>
               );
             })}
           </nav>
-          {activeSection !== "qr" && (
-            <button
-              type="submit"
-              form="salon-settings-form"
-              disabled={isSaving}
-              className="dashboard-primary-action inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 text-xs font-semibold transition hover:bg-sage disabled:cursor-wait disabled:opacity-60"
-            >
-              <Save size={16} aria-hidden="true" />
-              {isSaving ? "Saving…" : "Save settings"}
-            </button>
-          )}
         </div>
 
       <form
         id="salon-settings-form"
         onSubmit={handleSubmit}
-        className="flex min-h-0 flex-1 flex-col items-center justify-start overflow-x-hidden overflow-y-auto"
+        className="admin-scroll-content flex min-h-0 flex-1 flex-col items-center justify-start overflow-x-hidden overflow-y-auto"
       >
         {errorMessage && (
           <div role="alert" className="rounded-xl border border-clay/20 bg-clay-light px-4 py-3 text-sm text-clay">
@@ -318,10 +313,17 @@ export function AdminSettingsPage() {
         )}
 
         {isLoading ? (
-          <div className="h-72 animate-pulse rounded-2xl bg-white/80" aria-label="Loading settings" />
+          <div role="status" aria-label="Loading settings" className="w-full max-w-6xl animate-pulse space-y-4">
+            <div className="h-7 w-48 rounded bg-[var(--app-surface-soft)]" />
+            <div className="grid gap-4 xl:grid-cols-2">
+              <div className="h-64 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)]" />
+              <div className="h-64 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)]" />
+            </div>
+            <div className="h-14 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)]" />
+          </div>
         ) : (
           <>
-            {activeSection === "salon" && <>
+            {activeSection === "salon" && <section id="settings-panel-salon" role="tabpanel" aria-labelledby="settings-tab-salon" className="w-full">
             <div className="grid w-full max-w-6xl gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] xl:items-stretch">
             <section className="rounded-2xl border border-mist/70 bg-white p-4 shadow-sm sm:p-5">
               <div className="flex items-center justify-between gap-3">
@@ -363,7 +365,7 @@ export function AdminSettingsPage() {
                         setLogoDataUrl("");
                         setLogoError(null);
                       }}
-                      className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium text-ink/65 transition hover:bg-porcelain"
+                      className="ui-action-danger inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium transition"
                     >
                       <Trash2 size={15} aria-hidden="true" />
                       Remove logo
@@ -383,13 +385,13 @@ export function AdminSettingsPage() {
                 </div>
               </div>
               <div className="mt-3 grid gap-3">
-                <div className="relative flex aspect-[4/1] min-h-24 overflow-hidden rounded-xl bg-[#505050] text-white">
+                <div className="relative flex aspect-[4/1] min-h-24 overflow-hidden rounded-xl bg-[var(--portal-theme-soft)] text-[var(--portal-theme-strong)]">
                   {settings.bannerDataUrl && (
                     <img src={settings.bannerDataUrl} alt="Customer banner photo preview" className="absolute inset-0 h-full w-full object-cover" />
                   )}
-                  <div className="relative z-10 flex min-h-24 w-full flex-col items-center justify-center bg-black/35 px-3 py-1.5 text-center">
+                  <div className="relative z-10 flex min-h-24 w-full flex-col items-center justify-center bg-white/70 px-3 py-1.5 text-center">
                     <span className="text-xs font-medium">Lyn &amp; Co Salon and Spa</span>
-                    <span className="mt-2 border border-white px-2 py-1 text-sm font-semibold">SKIP THE WAIT</span>
+                    <span className="mt-2 border border-[var(--portal-theme-primary)] px-2 py-1 text-sm font-semibold text-[var(--portal-theme-primary)]">SKIP THE WAIT</span>
                     <span className="mt-2 text-xs">Join the queue from your phone.</span>
                   </div>
                 </div>
@@ -514,19 +516,30 @@ export function AdminSettingsPage() {
               </section>
             </div>
             </div>
-            </>}
+            </section>}
 
-            {activeSection === "theme" && <section className="overflow-hidden rounded-2xl border border-mist bg-white shadow-sm">
+            {activeSection === "theme" && <section id="settings-panel-theme" role="tabpanel" aria-labelledby="settings-tab-theme" className="w-full overflow-hidden rounded-2xl border border-mist bg-white shadow-sm">
               <div className="flex items-center gap-3 border-b border-mist px-4 py-4 sm:px-6">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gold-light text-ink/70">
                   <Palette size={19} aria-hidden="true" />
                 </span>
                 <div>
-                  <h2 className="font-display text-base font-semibold text-ink">System theme</h2>
+                  <h2 className="font-display text-base font-semibold text-ink">Brand color theme</h2>
                 </div>
               </div>
+              <fieldset className="border-b border-mist px-4 py-4 sm:px-6">
+                <legend className="text-sm font-semibold text-ink">Display mode</legend>
+                <div className="mt-2 grid grid-cols-3 gap-2" aria-label="Display mode options">
+                  {["Light", "Dark", "System"].map((mode) => (
+                    <button key={mode} type="button" disabled aria-disabled="true" className="min-h-11 rounded-lg border border-mist bg-porcelain px-3 text-sm font-medium text-ink/50">
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-ink/55">TODO: enable after saved display-mode support is available. These options are not connected.</p>
+              </fieldset>
               <fieldset className="grid gap-3 p-4 sm:grid-cols-2 sm:p-6 lg:grid-cols-3">
-                <legend className="sr-only">System theme</legend>
+                <legend className="sr-only">Salon brand color</legend>
                 {(Object.entries(BRAND_THEMES) as [BrandTheme, (typeof BRAND_THEMES)[BrandTheme]][]).map(([theme, palette]) => {
                   const selected = settings.themeColor === theme;
                   return (
@@ -547,21 +560,24 @@ export function AdminSettingsPage() {
                         }}
                         className="sr-only"
                       />
-                      <span
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-black/10"
-                        style={{ backgroundColor: palette.accent }}
-                        aria-hidden="true"
-                      >
-                        {selected && <Check size={16} className="text-white" />}
+                      <span className="flex h-8 shrink-0 items-center gap-0.5 overflow-hidden rounded-full border border-black/10 p-1" aria-hidden="true">
+                        {[palette.surface, palette.accentSoft, palette.accent, palette.ink].map((color, index) => (
+                          <span
+                            key={index}
+                            className={`h-5 w-5 rounded-full${index === 0 ? " border border-black/10" : ""}`}
+                            style={{ backgroundColor: color }}
+                          />
+                        ))}
                       </span>
-                      {palette.label}
+                      <span className="min-w-0 flex-1">{palette.label}</span>
+                      {selected && <Check size={16} className="shrink-0 text-sage-deep" aria-hidden="true" />}
                     </label>
                   );
                 })}
               </fieldset>
             </section>}
 
-            {activeSection === "qr" && <section className="overflow-hidden rounded-2xl border border-mist bg-white shadow-sm">
+            {activeSection === "qr" && <section id="settings-panel-qr" role="tabpanel" aria-labelledby="settings-tab-qr" className="w-full overflow-hidden rounded-2xl border border-mist bg-white shadow-sm">
               <div className="flex items-center gap-3 border-b border-mist px-3 py-3 sm:px-4">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-sage-light text-sage-deep">
                   <Link2 size={19} aria-hidden="true" />
@@ -604,6 +620,19 @@ export function AdminSettingsPage() {
           </>
         )}
       </form>
+      {activeSection !== "qr" && (
+        <div className="admin-floating-actions">
+          <button
+            type="submit"
+            form="salon-settings-form"
+            disabled={isSaving}
+            className="dashboard-primary-action inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-5 text-sm font-semibold disabled:cursor-wait disabled:opacity-60"
+          >
+            <Save size={16} aria-hidden="true" />
+            {isSaving ? "Saving…" : "Save settings"}
+          </button>
+        </div>
+      )}
       </div>
     </AdminPageLayout>
   );

@@ -49,10 +49,13 @@ export function AuthProvider({
         profileData.account_role,
       staffRole:
         profileData.staff_role,
+      contactPhone:
+        profileData.contact_phone ?? "",
       isActive:
         profileData.is_active,
       mustChangePassword:
         profileData.must_change_password,
+      email: user?.email ?? "",
       contactEmail: typeof user?.user_metadata?.contact_email === "string"
         ? user.user_metadata.contact_email
         : "",
@@ -89,6 +92,7 @@ export function AuthProvider({
           full_name,
           account_role,
           staff_role,
+          contact_phone,
           is_active
           , must_change_password
         `)
@@ -108,6 +112,7 @@ export function AuthProvider({
         full_name: metadata.full_name ?? null,
         account_role: metadata.account_role,
         staff_role: metadata.staff_role ?? null,
+        contact_phone: typeof metadata.contact_phone === "string" ? metadata.contact_phone : null,
         is_active: metadata.is_active ?? true,
         must_change_password: metadata.must_change_password ?? false,
       } as Profile : null);
@@ -128,6 +133,7 @@ export function AuthProvider({
         full_name: metadata.full_name ?? null,
         account_role: metadata.account_role,
         staff_role: metadata.staff_role ?? null,
+        contact_phone: typeof metadata.contact_phone === "string" ? metadata.contact_phone : null,
         is_active: metadata.is_active ?? true,
         must_change_password: metadata.must_change_password ?? false,
       } as Profile : null);
@@ -379,19 +385,23 @@ export function AuthProvider({
     };
   };
 
-  const updateCurrentProfile = async (update: ProfileUpdate) => {
+  const updateCurrentProfile = async (update: ProfileUpdate): Promise<string | null> => {
     const contactEmail = update.contactEmail.trim().toLowerCase();
+    const contactPhone = update.contactPhone.trim();
     if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
       throw new Error("Enter a valid email address or leave it blank.");
     }
-    if (!user) throw new Error("Sign in to update your profile.");
+    if (contactPhone && !/^09\d{9}$/.test(contactPhone)) {
+      throw new Error("Enter a valid Philippine contact number or leave it blank.");
+    }
+    if (!user) throw new Error("Log in to update your profile.");
 
     const avatarUrl = update.avatarFile
       ? await uploadProfileAvatar(user.id, update.avatarFile)
       : update.removeAvatar ? null : user.user_metadata?.avatar_url ?? null;
     const { profile: updatedProfile } = await apiRequest<{ profile: Profile }>("/api/auth/profile", {
       method: "PATCH",
-      body: JSON.stringify({ fullName: update.fullName }),
+      body: JSON.stringify({ fullName: update.fullName, contactPhone }),
     });
     const { data, error } = await supabaseClient.auth.updateUser({
       data: {
@@ -401,9 +411,17 @@ export function AuthProvider({
       },
     });
     if (error) throw error;
-    await removeObsoleteProfileAvatars(user.id, avatarUrl);
     if (data.user) setUser(data.user);
     setProfile(updatedProfile);
+    if (update.avatarFile || update.removeAvatar) {
+      try {
+        await removeObsoleteProfileAvatars(user.id, avatarUrl);
+      } catch (error) {
+        console.error("Profile was updated, but obsolete profile photos could not be removed:", error);
+        return "Profile updated, but an older profile photo could not be removed.";
+      }
+    }
+    return null;
   };
 
   /*

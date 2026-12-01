@@ -9,31 +9,42 @@ import {
   fetchStationCoverageGrants,
   grantTemporaryStationCoverage,
   revokeStationCoverageGrant,
+  fetchStationServiceSeats,
   type StationCoverageGrant,
+  type StationServiceSeatOption,
   type StationRow,
   type StationInput,
 } from "../services/stationService";
+import { serviceSeatMatchesCategory } from "../services/queueAdminService";
 import { fetchStaffAccounts, type StaffAccountRow } from "../../staff/services/adminService";
 import { StatusBadge } from "@/shared/components/StatusBadge";
 import { useFeedback } from "@/shared/components/FeedbackContext";
+import { parseStaffRoles } from "@/shared/lib/staffRoles";
 
-const emptyForm: StationInput = { label: "", category: "", homeStaffId: null };
+const emptyForm: StationInput = {
+  label: "",
+  category: "",
+  homeStaffId: null,
+  defaultCustomerServiceSeatId: null,
+};
 
 function staffCanCoverStation(staffRole: string | null, category: string) {
+  const roles = parseStaffRoles(staffRole);
   const normalizedCategory = category.toLowerCase();
   if (/hair|stylist|barber|color|make[\s_-]?up|brows?|eyebrows?|lash/.test(normalizedCategory)) {
-    return staffRole === "hairstylist";
+    return roles.includes("hairstylist");
   }
   if (/nail|mani|pedi|foot/.test(normalizedCategory)) {
-    return staffRole === "manicurist" || staffRole === "pedicurist" || staffRole === "nail_technician";
+    return roles.includes("nail_technician") || roles.includes("pedicurist");
   }
-  return false;
+  return true;
 }
 
 export function StationManagement() {
   const { confirm, notify } = useFeedback();
   const [stations, setStations] = useState<StationRow[]>([]);
   const [staff, setStaff] = useState<StaffAccountRow[]>([]);
+  const [serviceSeats, setServiceSeats] = useState<StationServiceSeatOption[]>([]);
   const [coverageGrants, setCoverageGrants] = useState<StationCoverageGrant[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -45,9 +56,14 @@ export function StationManagement() {
   async function loadAll() {
     setIsLoading(true);
     try {
-      const [stationRows, staffRows] = await Promise.all([fetchStations(), fetchStaffAccounts()]);
+      const [stationRows, staffRows, seatRows] = await Promise.all([
+        fetchStations(),
+        fetchStaffAccounts(),
+        fetchStationServiceSeats(),
+      ]);
       setStations(stationRows);
       setStaff(staffRows);
+      setServiceSeats(seatRows);
       setErrorMessage(null);
       try {
         setCoverageGrants(await fetchStationCoverageGrants());
@@ -104,6 +120,9 @@ export function StationManagement() {
     setStations((current) => current.map((s) => (s.id === row.id ? { ...s, isActive: nextIsActive } : s)));
     try {
       await setStationActive(row.id, nextIsActive);
+      if (!nextIsActive) {
+        await loadAll();
+      }
       notify("success", `Station "${row.label}" ${nextIsActive ? "activated" : "retired"}.`);
     } catch (error) {
       setStations(previous);
@@ -163,7 +182,7 @@ export function StationManagement() {
           ))}
         </div>
       ) : stations.length === 0 ? (
-        <p className="mt-6 text-sm text-ink/50">No staff stations yet.</p>
+        <p className="mt-6 text-sm text-ink/50">No staff stations yet. Add at least one active station for each service category before staff can start queue services.</p>
       ) : (
         <ul className="mt-6 max-h-80 space-y-2 overflow-y-auto pr-2">
           {stations.map((station) => (
@@ -177,6 +196,9 @@ export function StationManagement() {
                 </p>
                 <p className="text-xs text-ink/50">
                   {station.homeStaffName ? `Assigned to: ${station.homeStaffName}` : "Unassigned"}
+                </p>
+                <p className="text-xs text-ink/50">
+                  Fixed seat: {station.defaultCustomerServiceSeatLabel ?? "Not configured"}
                 </p>
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   <StatusBadge status={station.isOutOfService ? "unavailable" : station.isActive ? "active" : "retired"}>
@@ -259,6 +281,7 @@ export function StationManagement() {
           initial={editingId ? stations.find((s) => s.id === editingId) ?? null : null}
           staff={staff}
           stations={stations}
+          serviceSeats={serviceSeats}
           onClose={() => {
             setIsCreating(false);
             setEditingId(null);
@@ -296,7 +319,6 @@ function StationCoverageGrantDialog({
   const selectedStation = stations.find((station) => station.id === stationId);
   const eligibleStaff = staff.filter((member) =>
     member.accountRole === "staff"
-    && member.staffRole !== "receptionist"
     && selectedStation
     && staffCanCoverStation(member.staffRole, selectedStation.category)
   );
@@ -368,32 +390,51 @@ function StationFormDialog({
   initial,
   staff,
   stations,
+  serviceSeats,
   onClose,
   onSaved,
 }: {
   initial: StationRow | null;
   staff: StaffAccountRow[];
   stations: StationRow[];
+  serviceSeats: StationServiceSeatOption[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const { confirm } = useFeedback();
   const [form, setForm] = useState<StationInput>(
     initial
-      ? { label: initial.label, category: initial.category, homeStaffId: initial.homeStaffId }
+      ? {
+        label: initial.label,
+        category: initial.category,
+        homeStaffId: initial.homeStaffId,
+        defaultCustomerServiceSeatId: initial.defaultCustomerServiceSeatId,
+      }
       : emptyForm
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const assignedStaffIds = new Set(
+  const assignedSeatIds = new Set(
     stations
-      .filter((station) => station.isActive && station.id !== initial?.id && station.homeStaffId)
-      .map((station) => station.homeStaffId)
+      .filter((station) => station.isActive && station.id !== initial?.id && station.defaultCustomerServiceSeatId)
+      .map((station) => station.defaultCustomerServiceSeatId)
   );
+  const eligibleSeats = serviceSeats.filter((seat) =>
+    serviceSeatMatchesCategory(form.category, seat.category, seat.label)
+    && !assignedSeatIds.has(seat.id)
+    && seat.isActive
+    && seat.manualStatus !== "unavailable"
+    && seat.manualStatus !== "reserved"
+  );
+  const seatRequired = Boolean(form.homeStaffId && (initial?.isActive ?? true));
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     setErrorMessage(null);
+    if (seatRequired && !form.defaultCustomerServiceSeatId) {
+      setErrorMessage("Choose the fixed service seat for this staff member.");
+      return;
+    }
     const action = initial ? "Save changes to" : "Add";
     if (!await confirm({
       title: initial ? "Save station changes" : "Add station",
@@ -417,7 +458,7 @@ function StationFormDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-ink/40 p-4">
-      <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
         <h3 className="font-display text-base font-semibold text-ink">
           {initial ? "Edit station" : "Add station"}
         </h3>
@@ -432,25 +473,85 @@ function StationFormDialog({
           />
           <input
             required
-            placeholder="Staff station category"
+            placeholder="e.g. Hair, Nails, or Shampoo"
             value={form.category}
-            onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
+            onChange={(e) => setForm((f) => {
+              const selectedSeat = serviceSeats.find((seat) => seat.id === f.defaultCustomerServiceSeatId);
+              const selectedStaff = staff.find((member) => member.id === f.homeStaffId);
+              const stillMatches = !selectedSeat
+                || serviceSeatMatchesCategory(e.target.value, selectedSeat.category, selectedSeat.label);
+              const staffStillMatches = !f.homeStaffId
+                || Boolean(selectedStaff
+                  && selectedStaff.accountRole === "staff"
+                  && staffCanCoverStation(selectedStaff.staffRole, e.target.value));
+              return {
+                ...f,
+                category: e.target.value,
+                homeStaffId: staffStillMatches ? f.homeStaffId : null,
+                defaultCustomerServiceSeatId: stillMatches ? f.defaultCustomerServiceSeatId : null,
+              };
+            })}
             className="w-full rounded-lg border border-mist px-3 py-2 text-sm outline-none focus:border-sage"
           />
           <select
             value={form.homeStaffId ?? ""}
-            onChange={(e) => setForm((f) => ({ ...f, homeStaffId: e.target.value || null }))}
+            onChange={(e) => setForm((f) => ({
+              ...f,
+              homeStaffId: e.target.value || null,
+              defaultCustomerServiceSeatId: e.target.value ? f.defaultCustomerServiceSeatId : null,
+            }))}
             className="dashboard-filter-control w-full outline-none focus:border-sage"
             aria-label="Staff member assigned to this station"
           >
             <option value="">Unassigned station</option>
-            {staff.filter((member) => !assignedStaffIds.has(member.id)).map((member) => (
-              <option key={member.id} value={member.id}>
-                {member.fullName}
-              </option>
-            ))}
+            {staff.filter((member) => member.accountRole === "staff").map((member) => {
+              const assignedStation = stations.find((station) =>
+                station.isActive
+                && station.id !== initial?.id
+                && station.homeStaffId === member.id
+              );
+              const roleMatches = staffCanCoverStation(member.staffRole, form.category);
+              return (
+                <option key={member.id} value={member.id} disabled={Boolean(assignedStation) || !roleMatches}>
+                  {member.fullName}
+                  {assignedStation ? ` · assigned to ${assignedStation.label}` : !roleMatches ? " · role does not match" : ""}
+                </option>
+              );
+            })}
           </select>
-          <p className="text-xs text-ink/50">Assigned staff can only start services at their mapped station.</p>
+          <p className="text-xs text-ink/50">
+            Choose staff first, then select a compatible fixed service seat. Each staff member can have one active station.
+          </p>
+          {form.homeStaffId ? (
+            <label className="block text-xs font-medium text-ink/65">
+              Fixed service seat
+              <select
+                required={seatRequired}
+                value={form.defaultCustomerServiceSeatId ?? ""}
+                onChange={(event) => setForm((current) => ({
+                  ...current,
+                  defaultCustomerServiceSeatId: event.target.value || null,
+                }))}
+                className="dashboard-filter-control mt-1 w-full"
+                aria-label="Fixed service seat for this staff member"
+              >
+                <option value="">No fixed seat</option>
+                {eligibleSeats.map((seat) => (
+                  <option key={seat.id} value={seat.id}>{seat.label} · {seat.category}</option>
+                ))}
+              </select>
+              {eligibleSeats.length === 0 && (
+                <span className="mt-1 block font-normal text-ink/60">
+                  No eligible seat is available for this category. Configure or activate a matching seat in Salon Map, or free one assigned to another active station.
+                </span>
+              )}
+              <span className="mt-1 block font-normal text-ink/50">
+                Seats in use can still be assigned; auto-call waits until the seat is free.
+              </span>
+            </label>
+          ) : (
+            <p className="text-xs text-ink/50">Assign a staff member to configure their fixed service seat.</p>
+          )}
           <div className="flex gap-2 pt-2">
             <button
               type="button"

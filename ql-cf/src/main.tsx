@@ -12,16 +12,16 @@ import "./index.css";
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <ThemeProvider>
-        <BrowserRouter>
-          <AuthProvider>
+      <BrowserRouter>
+        <AuthProvider>
+          <ThemeProvider>
             <BrandThemeLoader>
               <FormValidationFeedback />
               <App />
             </BrandThemeLoader>
-          </AuthProvider>
-        </BrowserRouter>
-      </ThemeProvider>
+          </ThemeProvider>
+        </AuthProvider>
+      </BrowserRouter>
     </AppErrorBoundary>
   </StrictMode>
 );

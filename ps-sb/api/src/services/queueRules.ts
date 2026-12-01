@@ -1,3 +1,5 @@
+import { getStaffServiceLanes, hasStaffRole, parseStaffRoles } from "./staffRoles.js";
+
 export type PriorityType = "regular" | "senior" | "pwd" | "vip";
 export type ArrivalType = "walk_in" | "appointment";
 
@@ -8,13 +10,50 @@ export function serviceLane(category: string | null | undefined) {
   return "other";
 }
 
+export function serviceSeatMatches(serviceCategory: string, seatCategory: string, seatLabel: string) {
+  const serviceLaneName = serviceLane(serviceCategory);
+  const normalizedCategory = seatCategory.trim().toLowerCase();
+  const normalizedLabel = seatLabel.trim().toLowerCase();
+  const normalizedService = serviceCategory.trim().toLowerCase();
+  return normalizedService === normalizedCategory
+    || normalizedService === normalizedLabel
+    || (serviceLaneName !== "other" && serviceLaneName === serviceLane(seatCategory))
+    || (serviceLaneName !== "other" && serviceLaneName === serviceLane(seatLabel));
+}
+
+export function canShareHairSeatWithNailService(
+  serviceCategory: string,
+  seatCategory: string,
+  seatLabel: string,
+  hasSameVisitReservation: boolean,
+) {
+  return hasSameVisitReservation
+    && serviceLane(serviceCategory) === "nails"
+    && (serviceLane(seatCategory) === "hair" || serviceLane(seatLabel) === "hair");
+}
+
+export function chooseEligibleServiceSeat<T extends { id: string }>(
+  eligibleSeats: readonly T[],
+  preferredSeatId: string | null,
+  fixedSeatId: string | null,
+) {
+  if (fixedSeatId) return eligibleSeats.find((seat) => seat.id === fixedSeatId) ?? null;
+  return eligibleSeats.find((seat) => seat.id === preferredSeatId) ?? eligibleSeats[0] ?? null;
+}
+
 export function staffCanPerformCategory(staffRoleLane: string | null, category: string | null | undefined) {
   const lane = serviceLane(category);
-  const resolvedRoleLane = staffRoleLane === "hairstylist" ? "hair"
-    : staffRoleLane === "nail_technician" || staffRoleLane === "manicurist" || staffRoleLane === "pedicurist" ? "nails"
-    : staffRoleLane === "hair" || staffRoleLane === "nails" || staffRoleLane === "other" ? staffRoleLane
-    : "other";
-  return resolvedRoleLane === lane;
+  if (staffRoleLane === "hair" || staffRoleLane === "nails" || staffRoleLane === "other") {
+    return staffRoleLane === lane;
+  }
+  const roles = parseStaffRoles(staffRoleLane);
+  if (!roles) return false;
+  if (lane === "other") return hasStaffRole(staffRoleLane, "receptionist") && getStaffServiceLanes(staffRoleLane).length === 0;
+  return getStaffServiceLanes(staffRoleLane).includes(lane);
+}
+
+export function staffMatchesServicePreference(preferredStaffId: string | null, staffId: string | null) {
+  return preferredStaffId === null || preferredStaffId === staffId;
 }
 
 const PRIORITY_RANK: Record<PriorityType, number> = {
@@ -29,6 +68,17 @@ export function isLateAppointment(appointmentIso: string | null, graceMinutes = 
   const scheduled = new Date(appointmentIso).getTime();
   if (Number.isNaN(scheduled)) return false;
   return Date.now() - scheduled > graceMinutes * 60 * 1000;
+}
+
+export function shouldAutoCallAtEwt(
+  ewtMinutes: number | null,
+  appointmentIso: string | null,
+  now = Date.now(),
+) {
+  if (ewtMinutes !== 0) return false;
+  if (!appointmentIso) return true;
+  const appointmentTime = Date.parse(appointmentIso);
+  return Number.isFinite(appointmentTime) && appointmentTime <= now;
 }
 
 /**

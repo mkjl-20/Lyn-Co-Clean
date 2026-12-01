@@ -4,7 +4,7 @@ export function NotFoundPage() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-[var(--app-canvas)] p-6 text-[var(--color-ink)]">
       <section className="w-full max-w-lg rounded-3xl border border-[var(--app-border)] bg-[var(--app-surface)] p-8 shadow-[var(--app-shadow)] sm:p-10">
-        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--app-ink-muted)]">LynQ · Page not found</p>
+        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--app-ink-muted)]">Lyn &amp; Co · Page not found</p>
         <h1 className="mt-4 font-display text-3xl font-semibold tracking-tight">We couldn’t find that page.</h1>
         <p className="mt-3 text-sm leading-6 text-[var(--app-ink-muted)]">
           The link may be outdated, or the address may have been entered incorrectly.

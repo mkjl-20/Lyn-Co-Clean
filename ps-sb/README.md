@@ -2,11 +2,31 @@
 
 Express processing unit and Supabase (PostgreSQL, Auth, Realtime) for Lyn & Co Salon and Spa.
 
+## Verification gate
+
+Run `npm run check` from the repository root before using the combined
+development command or producing a production build. It stops at the first
+failure and runs API unit tests plus frontend and API production builds
+(including their typechecks).
+The same gate runs on pushes and pull requests in GitHub Actions. Configure the
+`Verify / verify` status check as required in branch protection to prevent
+merging while verification fails.
+
+The unit tests currently cover promotion pricing, queue priority/service-lane
+rules, wait and service-duration accuracy, Manila-time hourly demand, and the
+admin report response shape with refund/void-adjusted totals.
+`npm run lint` remains a separate command and currently reports existing
+frontend lint errors.
+
+These checks do not replace requirement-based acceptance testing or measure
+runtime non-functional targets such as performance, availability, or
+accessibility. Add measurable FR/NFR criteria and matching tests as those
+requirements are defined.
+
 ## Express API (`api/`)
 
 | Route | Purpose |
 |-------|---------|
-| `GET /api/health` | Architecture health check |
 | `GET /api/catalog/services` | Visible services |
 | `GET /api/catalog/packages` | Active service packages |
 | `GET /api/catalog/promotions` | Active promotions |
@@ -28,8 +48,6 @@ Express processing unit and Supabase (PostgreSQL, Auth, Realtime) for Lyn & Co S
 | `POST /api/forecast/dataset/import` | Admin-only validated historical CSV row import |
 | `POST /api/forecast/dataset/train` | Admin-only MLR training with chronological holdout evaluation |
 | `GET /api/forecast/now-serving` | TV display payload |
-| `POST /api/devices/heartbeat` | Public kiosk/TV heartbeat; accepts only the seeded `kiosk/kiosk-main` or `tv/tv-main` device pair |
-| `GET /api/admin/devices` | Online/offline/needs-attention status for registered devices (administrator only) |
 | `GET /api/admin/workspace/audit-logs` | System audit events (administrator only) |
 | `GET /api/admin/workspace/service-history` | Queue and service history (administrator only) |
 | `GET/POST /api/admin/workspace/customers` | Customer records (administrator only) |
@@ -105,33 +123,36 @@ Available migrations, in timestamp order:
 17. `supabase/migrations/20261027123000_add_station_out_of_service.sql`
 18. `supabase/migrations/20261027124500_add_forecast_events.sql`
 19. `supabase/migrations/20261027130000_add_pos_adjustments.sql`
-20. `supabase/migrations/20261027140000_add_device_heartbeats.sql`
-21. `supabase/migrations/20261027150000_add_queue_parties.sql`
-22. `supabase/migrations/20261028213000_add_queue_service_staff_preferences.sql`
-23. `supabase/migrations/20261028230000_repair_forecast_schema.sql`
-24. `supabase/migrations/20261101090000_queue_availability_and_sms_outbox.sql`
-25. `supabase/migrations/20261101100000_assign_service_seat_on_start.sql`
-26. `supabase/migrations/20261101110000_allow_authenticated_service_start.sql`
-27. `supabase/migrations/20261102090000_customer_account_privacy_consent.sql`
-28. `supabase/migrations/20261102100000_queue_admin_staff_workflows.sql`
-29. `supabase/migrations/20261102110000_add_forecast_training_datasets.sql`
-30. `supabase/migrations/20261102121000_shared_rate_limit_buckets.sql`
-31. `supabase/migrations/20261104030000_add_service_completed_sms_milestone.sql`
-32. `supabase/migrations/20261104040000_reserve_service_seat_on_call.sql`
-33. `supabase/migrations/20261104050000_queue_seat_lookup_indexes.sql`
-34. `supabase/migrations/20261104100000_repair_forecast_hourly_demand.sql`
-35. `supabase/migrations/20261107100000_party_queue_support.sql`
-36. `supabase/migrations/20261108110000_queue_reference_photos.sql`
-37. `supabase/migrations/20261108120000_enable_queue_realtime.sql`
-38. `supabase/migrations/20261108130000_manual_service_seat_status.sql`
-39. `supabase/migrations/20261110090000_grant_authenticated_service_seat_start.sql`
-40. `supabase/migrations/20261110130000_configure_hair_seats_5_to_7.sql`
-41. `supabase/migrations/20261110140000_staff_station_coverage_grants.sql`
-42. `supabase/migrations/20261111100000_profile_avatars.sql`
-43. `supabase/migrations/20261111150000_reset_operational_history.sql`
-44. `supabase/migrations/20261112023000_clear_customer_tags_on_reset.sql`
-45. `supabase/migrations/20261112110000_fix_customer_reset_account_role_enum.sql`
-46. `supabase/migrations/20261112120000_clear_service_durations_and_drop_waiting_seats.sql`
+20. `supabase/migrations/20261027150000_add_queue_parties.sql`
+21. `supabase/migrations/20261028213000_add_queue_service_staff_preferences.sql`
+22. `supabase/migrations/20261028230000_repair_forecast_schema.sql`
+23. `supabase/migrations/20261101090000_queue_availability_and_sms_outbox.sql`
+24. `supabase/migrations/20261101100000_assign_service_seat_on_start.sql`
+25. `supabase/migrations/20261101110000_allow_authenticated_service_start.sql`
+26. `supabase/migrations/20261102090000_customer_account_privacy_consent.sql`
+27. `supabase/migrations/20261102100000_queue_admin_staff_workflows.sql`
+28. `supabase/migrations/20261102110000_add_forecast_training_datasets.sql`
+29. `supabase/migrations/20261102121000_shared_rate_limit_buckets.sql`
+30. `supabase/migrations/20261104030000_add_service_completed_sms_milestone.sql`
+31. `supabase/migrations/20261104040000_reserve_service_seat_on_call.sql`
+32. `supabase/migrations/20261104050000_queue_seat_lookup_indexes.sql`
+33. `supabase/migrations/20261104100000_repair_forecast_hourly_demand.sql`
+34. `supabase/migrations/20261107100000_party_queue_support.sql`
+35. `supabase/migrations/20261108110000_queue_reference_photos.sql`
+36. `supabase/migrations/20261108120000_enable_queue_realtime.sql`
+37. `supabase/migrations/20261108130000_manual_service_seat_status.sql`
+38. `supabase/migrations/20261110090000_grant_authenticated_service_seat_start.sql`
+39. `supabase/migrations/20261110130000_configure_hair_seats_5_to_7.sql`
+40. `supabase/migrations/20261110140000_staff_station_coverage_grants.sql`
+41. `supabase/migrations/20261111100000_profile_avatars.sql`
+42. `supabase/migrations/20261111150000_reset_operational_history.sql`
+43. `supabase/migrations/20261112023000_clear_customer_tags_on_reset.sql`
+44. `supabase/migrations/20261112110000_fix_customer_reset_account_role_enum.sql`
+45. `supabase/migrations/20261112120000_clear_service_durations_and_drop_waiting_seats.sql`
+46. `supabase/migrations/20261116134000_customer_marketing_sms.sql`
+47. `supabase/migrations/20261123100000_add_staff_contact_phone.sql`
+48. `supabase/migrations/20261124120000_forecast_reset_and_queue_sms_outbox.sql`
+49. `supabase/migrations/20261129100000_customer_identity_review.sql`
 
 The operational-reset migrations are destructive deployment tooling. Back up
 the target database first and review the exact reset function before running
@@ -149,10 +170,22 @@ API changes. They add shared API rate-limit storage, the service-completion SMS
 milestone, transactional service-seat reservation when staff call a customer,
 indexes for active seat reservations and near-turn queue lookups, linked party
 check-in, private queue reference photos, queue/seat Realtime publication, and
-manual service-seat statuses. The API health check verifies the party table and
-queue-entry link; if they are missing, party joins require
+manual service-seat statuses. Party joins require
 `20261107100000_party_queue_support.sql` to be reviewed and applied to the
 existing database.
+
+Queue submissions are limited to five attempts per hour per signed-in account
+or guest phone number, plus 120 attempts per IP address per 15-minute window.
+These limits deter repeated submissions but do not merge customer identities.
+They use the shared rate-limit function from
+`20261123090000_add_api_rate_limits.sql`; ensure that migration is applied
+before deploying the queue API changes.
+
+Apply `20261129100000_customer_identity_review.sql` before deploying the
+customer identity review flow. For non-kiosk bookings, a random first-party
+browser token is hashed and compared with the submitted name and phone number
+to suggest possible matches. Administrators confirm or dismiss suggestions;
+confirmation links future bookings only and does not change past visits.
 
 Apply the November 8 queue-photo, Realtime, and seat-status migrations to the
 existing Supabase project before deploying their matching API and web changes.
@@ -160,6 +193,20 @@ The Realtime migration publishes queue entries, queue services, staff
 availability, and customer service seats so staff/admin views can update across
 devices. Manual seat status supports available, reserved, and unavailable;
 manually reserved or unavailable seats are excluded from new queue assignments.
+
+#### Promotional SMS
+
+Apply `20261116134000_customer_marketing_sms.sql` before deploying the matching
+API and customer web changes. Promotional texts use the unchecked queue-form
+consent. Signed-in customers can opt out from Profile → System settings through
+`GET/PATCH /api/customer/account/marketing-preference`. The worker targets
+opted-in customers whose latest completed queue entry was 14–21 days ago, sends
+active promotions and service-bundle packages to that same audience,
+deduplicates each campaign, and enforces a maximum of two messages per rolling
+30 days with at least seven days between messages. Return reminders and an
+eligible offer are combined when possible. This feature uses the existing outbound SMS gateway;
+inbound `STOP` replies are not supported, so no reply-to-stop instruction is
+included in messages.
 
 #### Queue/admin staff workflow deployment
 
@@ -187,12 +234,12 @@ then evaluates the estimated-wait-time MLR with an 80/20 chronological holdout
 and stores the model and MAE/baseline metrics in `mlr_models`.
 
 An active model is used for live queue wait estimates only when it beats its
-chronological holdout mean-baseline MAE. Its prediction is blended evenly with
-the existing queue-workload estimate; unavailable live features are centered
-at their training means. With no suitable active model, the existing estimate
-is unchanged. Review source data, permissions, sample size, and holdout metrics
-before training or activating a model. Do not upload customer-identifying
-information in the training CSV.
+chronological holdout mean-baseline MAE. Its prediction is blended with the
+existing queue-workload estimate at 40% MLR / 60% workload; unavailable
+live features are centered at their training means. With no suitable active
+model, the existing estimate is unchanged. Review source data, permissions,
+sample size, and holdout metrics before training or activating a model. Do not
+upload customer-identifying information in the training CSV.
 Download the CSV template from the Analytics page. Required headers are
 `Date`, `Service_Category`, `Service`, `Staff_Name`, `Staff_Experience_Level`,
 `Stylist_Request`, `Add_On_Service`, `Queue_Length`, `Arrival_Rate_Per_Hr`,
@@ -202,11 +249,15 @@ Download the CSV template from the Analytics page. Required headers are
 optional. Dates use `YYYY-MM-DD`; times use 12-hour AM/PM or 24-hour notation
 and are interpreted as Philippines time. Rows must be chronologically valid,
 and training requires at least 30 usable rows after the moving-average warm-up.
-The hourly MA/LR demand fallback uses zero-filled daily buckets in Philippines
-time, a trailing seven-day moving average, and a linear regression over the
-90-day mean for each hour. Apply
-`20261104100000_repair_forecast_hourly_demand.sql` so the normal SQL forecast
-path uses the same calculation.
+The hourly arrival forecast fits a separate demand MLR from the prior 90 days
+of queue arrivals in Philippines time. It is used only when its chronological
+holdout MAE beats the training-mean baseline; otherwise the forecast falls back
+to the trailing seven-day moving average. Monthly predictions sum the modeled
+daily arrivals, falling back to the recent three-month average when the demand
+model is not active. The demand MLR is separate from the manually trained
+wait-time MLR. Wait quotes are saved when a customer joins and compared with
+the observed time to first service in Analytics; older visits without saved
+quotes do not count toward wait MAE.
 
 The queue service staff-preferences migration lets customers request a
 different eligible stylist for each selected service, including each member
@@ -216,15 +267,6 @@ available station and final assignment when service begins.
 The service-start API forwards the signed-in staff member's Supabase token to
 the start RPC so the database can verify the caller. Apply the latest queue
 service-start migrations before deploying that API change.
-
-Device monitoring seeds the front desk kiosk (`kiosk-main`) and TV display
-(`tv-main`). Apply the device-heartbeat migration to the existing database and
-run the API with its normal Supabase URL, anon key, and server-side
-`SUPABASE_SERVICE_ROLE_KEY` configuration. Never put the service-role key in
-the frontend. Kiosk and TV pages report every 20 seconds without sending user
-credentials; statuses become offline after 90 seconds without a heartbeat.
-The TV reports needs-attention while its live queue cannot be loaded. No
-additional device secret or frontend environment variable is required.
 
 The transaction-log migration pair is retained in migration history; the later
 migration removes that feature's table. It does not remove POS transactions.
@@ -239,11 +281,12 @@ existing Supabase database and restart the API.
 
 ### Production deployment and release checks
 
-The root build and test commands cover both the frontend and API:
+The root build command covers both the frontend and API. Linting checks the
+frontend:
 
 ```bash
 npm run build
-npm test
+npm run lint
 ```
 
 Deploy `ql-cf/` as the frontend and `ps-sb/api/` as the API. Build each from
@@ -269,13 +312,11 @@ origin and customer queue URL. If Render assigns different service domains,
 update `VITE_API_URL`, `VITE_PUBLIC_QUEUE_URL`, and `WEB_APP_URL` to the exact
 HTTPS service origins, then redeploy the frontend and API as needed.
 
-Deploy the API first and check `/api/health`, then deploy the frontend and
-verify login, queue, staff/admin pages, and the customer QR flow. The health
-check returns 503 when required database tables/migrations are missing. This
-project's migration history is a partial continuation; do not use Render as a
-reason to push migrations blindly. Verify the existing Supabase migration
-history and database backup/restore plan before applying any migration. The
-Render Blueprint does not run database migrations.
+Deploy the API and frontend, then verify login, queue, staff/admin pages, and
+the customer QR flow. This project's migration history is a partial
+continuation; do not use Render as a reason to push migrations blindly. Verify
+the existing Supabase migration history and database backup/restore plan before
+applying any migration. The Render Blueprint does not run database migrations.
 
 Configure these frontend build-time variables in the web host:
 
@@ -285,7 +326,7 @@ Configure these frontend build-time variables in the web host:
   same-origin `/api` routing)
 - `VITE_PUBLIC_QUEUE_URL` (optional public queue URL)
 
-Customer accounts use Philippine mobile number and password for new sign-ins.
+Customer accounts use a Philippine mobile number and password for new logins.
 Configure a supported SMS provider in Supabase Auth and enable phone
 confirmations before launch; the app uses Supabase SMS OTP for number
 verification and password recovery/change. Queue milestone SMS uses the
@@ -294,7 +335,7 @@ account verification codes. For iProgSMS, set `SMS_GATEWAY_URL` to
 `https://www.iprogsms.com/api/v1/sms_messages`; the API sends a JSON body with
 `api_token`, `phone_number`, and `message`. Supabase Auth SMS is configured
 separately through the `send-auth-sms` Edge Function and Supabase Send SMS
-Hook. Existing customer accounts can continue signing in with their email
+Hook. Existing customer accounts can continue logging in with their email
 while transitioning; staff/admin authentication is unchanged.
 
 Configure these API runtime variables in the API host:
@@ -307,25 +348,26 @@ Configure these API runtime variables in the API host:
 - `PORT` (if required by the host)
 - `NODE_ENV=production`
 
-For scheduled full operational backups, configure `LYNQ_BACKUP_DIR` to a folder
-on a flash drive connected to the API computer (for example,
-`E:\LynQBackups` on Windows), `LYNQ_BACKUP_TIME=20:30`, and
-`LYNQ_BACKUP_TIME_ZONE=Asia/Manila`. The API must remain running at the
-scheduled time. Daily, weekly, monthly, and yearly snapshots are created, keeping
-7 daily, 4 weekly, 12 monthly, and 5 yearly files. Backups include operational
-customer, queue, staff-profile, service, transaction, settings, reporting, and
-audit data; authentication credentials and provider secrets are excluded. If
-the configured drive is unavailable, the run is skipped and the admin Backup &
-Restore page reports the result; backups are never redirected to another drive.
-Leave `LYNQ_BACKUP_DIR` unset until the USB drive is connected and its actual
-path is known; automatic backups remain disabled in that case.
-The Backup & Restore screen lists available snapshots on the configured drive
-and lets an administrator save one to the browser’s download location.
+Apply `supabase/migrations/20261124120000_forecast_reset_and_queue_sms_outbox.sql` to create the retryable queue SMS outbox and the admin-only forecasting-data reset function. The Render Blueprint does not run database migrations automatically.
+
+Scheduled full operational backups run daily at 20:30 (8:30 PM) in
+`Asia/Manila` by default. Unless `LYNQ_BACKUP_DIR` is set, files are saved in
+`.lynq/backups` under the API process user's home directory; set the variable to
+choose another local folder. The API must remain running at the scheduled time.
+Daily, weekly, monthly, and yearly snapshots are created, keeping 7 daily, 4
+weekly, 12 monthly, and 5 yearly files. Backup files and their containing
+directory are created with restrictive permissions where supported. Backups
+include operational customer, queue, staff-profile, service, transaction,
+settings, reporting, and audit data; authentication credentials and
+provider secrets are excluded. If the configured folder is unavailable, the
+run is skipped and the Backup & Restore page reports the result. The page lists
+available snapshots and lets an administrator save one to the browser's
+download location. Scheduled completion and failure notifications appear in
+the Backup & Restore page while it is open, with the latest result retained
+there. Manual exports require the administrator's current password.
 
 The API refuses to start in production without HTTPS URLs, an explicit web
-origin, and the service-role key. `/api/health` returns HTTP 503 with the
-missing migration/schema names until its database and required feature schema
-probes pass; configure the platform's readiness check to use this endpoint.
+origin, and the service-role key.
 
 Before any database release, take a verified backup and inspect the target:
 
@@ -345,11 +387,8 @@ each proposed migration and confirm a rollback/restore plan before applying
 anything. In particular, `20261022120000_remove_transaction_logs.sql` drops
 the `transaction_logs` table.
 
-The API health check verifies the queue staff preference, forecast event/log,
-and POS adjustment schema, as well as the POS transaction tables. A healthy
-response is not a substitute for testing authenticated admin workflows;
-verify transaction listing/checkout, queue assignment, and forecast events
-with a staging administrator after migrations are reconciled.
+After migrations are reconciled, verify transaction listing/checkout, queue
+assignment, and forecast events with a staging administrator.
 
 ```bash
 cd api
@@ -361,17 +400,21 @@ Authentication, username resolution, staff creation, profile updates, and
 password changes are provided by the Express API at `/api/auth`. They are not
 Supabase Edge Functions.
 
-### Open the local app on a phone
+### Open the local app on a phone or tablet
 
-For phone testing, connect the phone and development computer to the same
-Wi-Fi, then run `npm run dev` from the repository root. The API startup output
-lists the computer's LAN address and the web app URL. Open that URL on the
-phone (it looks like `http://192.168.x.x:5173/`); `localhost` only refers to the device you're
-currently using. Vite serves the frontend on the LAN and proxies `/api`
-requests to the local API. Development CORS allows the computer's current LAN
-addresses on the Vite ports.
+For tablet kiosk testing, connect the tablet and development computer to the
+same Wi-Fi, then run `npm run dev` from the repository root. Open
+`http://<computer-LAN-IP>:5173/kiosk` on the tablet (for example,
+`http://192.168.x.x:5173/kiosk`); `localhost` only refers to the device you're
+currently using. The API startup output lists the computer's LAN address.
+Vite serves the frontend on the LAN and proxies `/api` requests to the local
+API. Development CORS allows the computer's current LAN addresses on the Vite
+ports.
 
-If the page still will not load, allow Node.js through Windows Defender
-Firewall on **Private networks** and confirm both devices are on the same
-network (guest Wi-Fi may block devices from communicating). Keep the API
-terminal running alongside the frontend.
+If the page still will not load, allow inbound TCP port `5173` through Windows
+Defender Firewall for the computer's active Wi-Fi profile, preferably limited
+to the local Wi-Fi subnet. This rule may need the **Public** profile if Windows
+classifies the Wi-Fi as Public. Keep both the frontend and API terminals
+running, and confirm both devices are on the same network; guest Wi-Fi or
+client isolation can block device-to-device connections. The phone uses the
+frontend's `/api` proxy, so port `4000` does not need to be opened to the Wi-Fi.

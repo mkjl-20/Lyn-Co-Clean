@@ -5,6 +5,7 @@ import {
   parseForecastDatasetCsv,
   type ForecastImportRow,
 } from "../services/forecastDatasetImport";
+import { useFeedback } from "@/shared/components/FeedbackContext";
 
 interface ModelStatus {
   id: string;
@@ -29,6 +30,7 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MIN_TRAINING_RECORDS = 35;
 
 export function ForecastDatasetImportPanel() {
+  const { confirm } = useFeedback();
   const [rows, setRows] = useState<ForecastImportRow[]>([]);
   const [fileName, setFileName] = useState("");
   const [status, setStatus] = useState<{ recordCount: number; activeModel: ModelStatus | null } | null>(null);
@@ -37,6 +39,7 @@ export function ForecastDatasetImportPanel() {
   const [errorMessage, setErrorMessage] = useState("");
   const [isImporting, setIsImporting] = useState(false);
   const [isTraining, setIsTraining] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
   const [importProgress, setImportProgress] = useState(0);
 
   const loadStatus = useCallback(async () => {
@@ -84,7 +87,7 @@ export function ForecastDatasetImportPanel() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "lynq-forecast-training-template.csv";
+    link.download = "lyn-co-forecast-training-template.csv";
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -138,24 +141,57 @@ export function ForecastDatasetImportPanel() {
     }
   }
 
-  const busy = isImporting || isTraining;
+  async function clearTrainingData() {
+    if (!status || busy) return;
+    if (!await confirm({
+      title: "Clear forecasting training data?",
+      message: `This permanently deletes ${recordCount.toLocaleString()} imported training rows and deactivates the current trained model. Live queue visits and service records are not changed. Upload a new CSV and retrain when ready.`,
+      confirmLabel: "Clear training data",
+      destructive: true,
+    })) return;
+
+    setIsClearing(true);
+    setErrorMessage("");
+    setMessage("");
+    setTrainingResult(null);
+    try {
+      const result = await apiRequest<{ deletedCount: number; deactivatedModelCount: number }>("/api/forecast/dataset/clear", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setRows([]);
+      setFileName("");
+      setMessage(`${result.deletedCount.toLocaleString()} training rows removed; ${result.deactivatedModelCount} trained model${result.deactivatedModelCount === 1 ? "" : "s"} deactivated. Upload a fresh CSV to train again.`);
+      await loadStatus();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Unable to clear forecasting training data.");
+    } finally {
+      setIsClearing(false);
+    }
+  }
+
+  const busy = isImporting || isTraining || isClearing;
   const recordCount = status?.recordCount ?? 0;
   const recordsNeeded = Math.max(0, MIN_TRAINING_RECORDS - recordCount);
 
   return (
-    <section className="h-full overflow-hidden rounded-xl border border-neutral-200 bg-white p-3 shadow-sm" aria-labelledby="forecast-dataset-title">
+    <div className="space-y-3">
+    <section className="rounded-xl border border-neutral-200 bg-white p-3 shadow-sm" aria-labelledby="forecast-dataset-title">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="forecast-dataset-title" className="text-base font-semibold text-[var(--color-ink)]">Training data</h2>
           <p className="mt-1 text-xs text-[var(--app-ink-muted)]">Import past services to train wait-time predictions.</p>
         </div>
         <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--app-ink-muted)]">Records</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--app-ink-muted)]">Saved records</p>
           <p className="mt-1 text-xl font-bold text-[var(--color-ink)]">{status?.recordCount.toLocaleString() ?? "—"}</p>
           <p className="mt-1 text-xs text-[var(--app-ink-muted)]">
             {status
               ? recordsNeeded > 0 ? `${recordsNeeded} more to train` : "Ready to train"
               : errorMessage ? "Unavailable" : "Loading…"}
+          </p>
+          <p className="mt-1 max-w-48 text-[11px] leading-4 text-[var(--app-ink-muted)]">
+            Imported service history stays saved for future training.
           </p>
         </div>
       </div>
@@ -170,17 +206,20 @@ export function ForecastDatasetImportPanel() {
             disabled={busy}
             className="mt-1 block min-h-9 w-full rounded-lg border border-neutral-200 bg-white p-1.5 text-xs"
           />
-          <span className="mt-1 block text-xs text-[var(--app-ink-muted)]">Use the template · 5 MB max</span>
+          <span className="mt-1 block text-xs text-[var(--app-ink-muted)]">Use the template · 5 MB max · up to 20,000 rows</span>
         </label>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={downloadTemplate} disabled={busy} className="min-h-9 rounded-lg border border-neutral-200 px-3 text-xs font-semibold text-[var(--color-ink)] disabled:opacity-50">
             CSV template
           </button>
-          <button type="button" onClick={() => void importRows()} disabled={busy || rows.length === 0} className="min-h-9 rounded-lg bg-black px-3 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="button" onClick={() => void importRows()} disabled={busy || rows.length === 0} className="min-h-9 rounded-lg bg-[var(--app-button)] px-3 text-xs font-semibold text-[var(--app-button-text)] hover:bg-[var(--app-button-hover)] disabled:cursor-not-allowed disabled:opacity-50">
             {isImporting ? `Importing ${importProgress}%` : rows.length ? `Import ${rows.length.toLocaleString()} rows` : "Import data"}
           </button>
           <button type="button" onClick={() => void trainModel()} disabled={busy || recordCount < MIN_TRAINING_RECORDS} className="min-h-9 rounded-lg border border-neutral-200 px-3 text-xs font-semibold text-[var(--color-ink)] disabled:cursor-not-allowed disabled:opacity-50">
             {isTraining ? "Training…" : "Train model"}
+          </button>
+          <button type="button" onClick={() => void clearTrainingData()} disabled={busy || !status || (recordCount === 0 && !status.activeModel)} className="min-h-9 rounded-lg border border-clay/40 px-3 text-xs font-semibold text-clay disabled:cursor-not-allowed disabled:opacity-50">
+            {isClearing ? "Clearing…" : "Clear training data"}
           </button>
         </div>
       </div>
@@ -204,10 +243,11 @@ export function ForecastDatasetImportPanel() {
       )}
       {status?.activeModel && !trainingResult && (
         <p className="mt-4 text-sm text-[var(--app-ink-muted)]">
-          Latest trained model: MAE {Number(status.activeModel.mae_test).toFixed(1)} min, baseline MAE {Number(status.activeModel.baseline_mae).toFixed(1)} min, trained {new Date(status.activeModel.created_at).toLocaleString()}.
+          Active wait-time MLR: {Number(status.activeModel.n_train).toLocaleString()} training / {Number(status.activeModel.n_test).toLocaleString()} holdout rows · holdout MAE {Number(status.activeModel.mae_test).toFixed(1)} min vs {Number(status.activeModel.baseline_mae).toFixed(1)} min baseline · R² {status.activeModel.r2_test === null ? "—" : Number(status.activeModel.r2_test).toFixed(3)} · trained {new Date(status.activeModel.created_at).toLocaleString()}.
         </p>
       )}
     </section>
+    </div>
   );
 }
 

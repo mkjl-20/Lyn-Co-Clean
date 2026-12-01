@@ -6,6 +6,8 @@ export interface StationRow {
   category: string;
   homeStaffId: string | null;
   homeStaffName: string | null;
+  defaultCustomerServiceSeatId: string | null;
+  defaultCustomerServiceSeatLabel: string | null;
   isActive: boolean;
   isOutOfService: boolean;
   outOfServiceReason: string | null;
@@ -17,6 +19,8 @@ function mapStationRow(row: {
   category: string;
   home_staff_id: string | null;
   home_staff_name?: string | null;
+  default_customer_service_seat_id: string | null;
+  default_customer_service_seat_label?: string | null;
   is_active: boolean;
   is_out_of_service: boolean;
   out_of_service_reason: string | null;
@@ -27,6 +31,8 @@ function mapStationRow(row: {
     category: row.category,
     homeStaffId: row.home_staff_id,
     homeStaffName: row.home_staff_name ?? null,
+    defaultCustomerServiceSeatId: row.default_customer_service_seat_id,
+    defaultCustomerServiceSeatLabel: row.default_customer_service_seat_label ?? null,
     isActive: row.is_active,
     isOutOfService: row.is_out_of_service,
     outOfServiceReason: row.out_of_service_reason,
@@ -42,6 +48,21 @@ export interface StationInput {
   label: string;
   category: string;
   homeStaffId: string | null;
+  defaultCustomerServiceSeatId: string | null;
+}
+
+export interface StationServiceSeatOption {
+  id: string;
+  label: string;
+  category: string;
+  isActive: boolean;
+  manualStatus: string | null;
+  status: "available" | "reserved" | "busy" | "unavailable";
+}
+
+export async function fetchStationServiceSeats(): Promise<StationServiceSeatOption[]> {
+  const { seats } = await apiRequest<{ seats: StationServiceSeatOption[] }>("/api/catalog/service-seats");
+  return seats;
 }
 
 export interface StationCoverageGrant {

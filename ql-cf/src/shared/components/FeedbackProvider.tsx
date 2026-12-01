@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { CircleAlert } from "lucide-react";
 import { FeedbackContext, type ConfirmationOptions, type NotificationKind } from "./FeedbackContext";
 
 interface Notification {
@@ -86,27 +87,75 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
       {createPortal(
         <>
           <div className="pointer-events-none fixed right-4 top-4 z-[200] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2" aria-live="polite" aria-relevant="additions">
-            {notifications.map((notification) => (
-              <div
-                key={notification.id}
-                role={notification.kind === "error" ? "alert" : "status"}
-                className={`pointer-events-auto flex items-start gap-3 rounded-xl border bg-white px-4 py-3 text-sm shadow-lg ${notification.kind === "error" ? "border-red-200 text-red-800" : "border-sage/30 text-ink"}`}
-              >
-                <span aria-hidden="true" className={`mt-0.5 font-bold ${notification.kind === "error" ? "text-red-600" : "text-sage-deep"}`}>{notification.kind === "error" ? "!" : "✓"}</span>
-                <p className="min-w-0 flex-1">{notification.message}</p>
-                <button type="button" aria-label="Dismiss notification" onClick={() => dismissNotification(notification.id)} className="rounded px-1 text-ink/50 hover:bg-porcelain">×</button>
-              </div>
-            ))}
+            {notifications.map((notification) => {
+              const isError = notification.kind === "error";
+              return (
+                <div
+                  key={notification.id}
+                  role={isError ? "alert" : "status"}
+                  className={`pointer-events-auto flex min-h-14 items-center gap-3 rounded-xl border px-4 py-3 text-sm shadow-lg ${isError ? "border-[color-mix(in_srgb,var(--app-danger)_35%,transparent)] bg-[var(--app-danger-soft)] text-[var(--app-danger)]" : "border-[#bbf7d0] bg-[#f0fdf4] text-[#166534]"}`}
+                >
+                  <span aria-hidden="true" className="shrink-0 font-bold">{isError ? "!" : "✓"}</span>
+                  <p className="min-w-0 flex-1 break-words">{notification.message}</p>
+                  <button
+                    type="button"
+                    aria-label="Dismiss notification"
+                    onClick={() => dismissNotification(notification.id)}
+                    className="dashboard-icon-control inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-current/70 hover:bg-black/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
           </div>
           {activeConfirmation && (
-            <div className="fixed inset-0 z-[210] flex items-center justify-center bg-ink/40 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirmation(false); }}>
-              <section role="alertdialog" aria-modal="true" aria-labelledby={`confirmation-title-${activeConfirmation.id}`} aria-describedby={`confirmation-message-${activeConfirmation.id}`} className="w-full max-w-sm rounded-2xl border border-mist bg-white p-5 shadow-2xl">
-                <h2 id={`confirmation-title-${activeConfirmation.id}`} className="font-display text-lg font-semibold text-ink">{activeConfirmation.title ?? "Please confirm"}</h2>
-                <p id={`confirmation-message-${activeConfirmation.id}`} className="mt-2 text-sm leading-6 text-ink/65">{activeConfirmation.message}</p>
-                <div className="mt-5 flex justify-end gap-2">
-                  <button type="button" onClick={() => closeConfirmation(false)} className="form-cancel-action min-h-10 rounded-lg px-4 text-sm font-semibold">{activeConfirmation.cancelLabel ?? "Cancel"}</button>
-                  <button type="button" autoFocus onClick={() => closeConfirmation(true)} className={`min-h-10 rounded-lg px-4 text-sm font-semibold text-white ${activeConfirmation.destructive ? "bg-red-600 hover:bg-red-700" : "bg-black hover:bg-neutral-700"}`}>{activeConfirmation.confirmLabel ?? "Confirm"}</button>
-                </div>
+            <div className="themed-modal-backdrop fixed inset-0 z-[1200] flex items-center justify-center p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirmation(false); }}>
+              <section
+                role="alertdialog"
+                aria-modal="true"
+                aria-labelledby={`confirmation-title-${activeConfirmation.id}`}
+                aria-describedby={`confirmation-message-${activeConfirmation.id}`}
+                className={`w-full border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-ink)] shadow-2xl ${
+                  activeConfirmation.layout === "destructive"
+                    ? "max-w-md overflow-hidden rounded-3xl"
+                    : "max-w-sm rounded-2xl p-5"
+                }`}
+              >
+                {activeConfirmation.layout === "destructive" ? (
+                  <>
+                    <div className="flex items-start gap-4 p-5 sm:p-6">
+                      <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-[var(--app-danger-soft)] text-[var(--app-danger)]">
+                        <CircleAlert size={22} aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0 pt-0.5">
+                        <h2 id={`confirmation-title-${activeConfirmation.id}`} className="font-display text-xl font-semibold">
+                          {activeConfirmation.title ?? "Please confirm"}
+                        </h2>
+                        <p id={`confirmation-message-${activeConfirmation.id}`} className="mt-2 text-sm leading-6 text-[var(--app-ink-muted)]">
+                          {activeConfirmation.message}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid gap-2 border-t border-[var(--app-border)] bg-[var(--app-canvas)] p-4 sm:grid-cols-2">
+                      <button type="button" autoFocus onClick={() => closeConfirmation(false)} className="form-cancel-action min-h-12 rounded-xl px-4 text-sm font-semibold">
+                        {activeConfirmation.cancelLabel ?? "Keep my place"}
+                      </button>
+                      <button type="button" onClick={() => closeConfirmation(true)} className="ui-button-danger min-h-12 rounded-xl px-4 text-sm font-semibold">
+                        {activeConfirmation.confirmLabel ?? "Confirm"}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <h2 id={`confirmation-title-${activeConfirmation.id}`} className="font-display text-lg font-semibold">{activeConfirmation.title ?? "Please confirm"}</h2>
+                    <p id={`confirmation-message-${activeConfirmation.id}`} className="mt-2 text-sm leading-6 text-[var(--app-ink-muted)]">{activeConfirmation.message}</p>
+                    <div className="mt-5 flex justify-end gap-2">
+                      <button type="button" onClick={() => closeConfirmation(false)} className="form-cancel-action min-h-10 rounded-lg px-4 text-sm font-semibold">{activeConfirmation.cancelLabel ?? "Cancel"}</button>
+                      <button type="button" autoFocus onClick={() => closeConfirmation(true)} className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${activeConfirmation.confirmButtonVariant === "neutral" ? "ui-action-cancel" : activeConfirmation.destructive ? "ui-button-danger" : "bg-[var(--app-button)] text-[var(--app-button-text)] hover:bg-[var(--app-button-hover)]"}`}>{activeConfirmation.confirmLabel ?? "Confirm"}</button>
+                    </div>
+                  </>
+                )}
               </section>
             </div>
           )}

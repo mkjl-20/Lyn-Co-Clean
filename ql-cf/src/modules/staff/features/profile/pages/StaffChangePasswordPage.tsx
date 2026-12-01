@@ -60,7 +60,7 @@ export default function StaffChangePasswordPage() {
   return (
     <div className="pastel-pink-gradient-page flex h-full min-h-0 items-center justify-center overflow-y-auto p-4">
       <main className="w-full max-w-md rounded-2xl border border-mist bg-white p-6 shadow-sm sm:p-8">
-        <p className="text-xs font-semibold uppercase tracking-wide text-sage-deep">First sign-in</p>
+        <p className="text-xs font-semibold uppercase tracking-wide text-sage-deep">First log in</p>
         <h1 className="mt-2 font-display text-2xl font-semibold text-ink">Change your password</h1>
         <p className="mt-2 text-sm text-ink/60">{currentUser?.fullName}, set a private password before continuing to the staff portal.</p>
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">

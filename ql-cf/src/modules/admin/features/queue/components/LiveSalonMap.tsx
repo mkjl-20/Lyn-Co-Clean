@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SalonMap, { type MapSeat } from "./SalonMap";
-import { mapServiceSeatsToLayout } from "./salonMapLayout";
+import { mapServiceSeatsToLayout, SEAT_LAYOUT } from "@/shared/lib/salonMapLayout";
 import {
   createQueueRealtimeChannelName,
   subscribeToQueueChanges,
@@ -33,7 +33,7 @@ interface CustomerServiceSeat {
   label: string;
   category: string;
   isActive: boolean;
-  manualStatus: "available" | "reserved" | "unavailable";
+  manualStatus: "available" | "reserved" | "unavailable" | null;
 }
 
 async function fetchSeatMapQueue(): Promise<SeatMapQueueEntry[]> {
@@ -77,6 +77,7 @@ function mapSeats(
     for (const service of entry.services) {
       const seatId = service.customerServiceSeatId;
       const isActivelyReserved = service.status === "in_service"
+        || service.customerStage === "called"
         || (service.status === "pending"
           && service.customerSeatReservedUntil !== null
           && new Date(service.customerSeatReservedUntil).getTime() > now);
@@ -120,7 +121,7 @@ function mapSeats(
       resourceId: seat.id,
       label: seat.label,
       status,
-      manualStatus: seat.manualStatus,
+      manualStatus: seat.manualStatus ?? undefined,
       queueReserved,
       occupant: assignment?.entry.customerName,
       ticket: assignment?.entry.ticketNumber,
@@ -136,11 +137,13 @@ export function LiveSalonMap() {
   const [entries, setEntries] = useState<SeatMapQueueEntry[]>([]);
   const [staff, setStaff] = useState<StaffAccountRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [configuringSeatId, setConfiguringSeatId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const isMounted = useRef(false);
   const isRefreshing = useRef(false);
   const refreshPending = useRef(false);
   const staticDataLoadedAt = useRef(0);
+  const loadMapRef = useRef<(() => Promise<void>) | null>(null);
 
   const loadMap = useCallback(async () => {
     if (isRefreshing.current) {
@@ -189,12 +192,14 @@ export function LiveSalonMap() {
       if (isMounted.current) setIsLoading(false);
       if (refreshPending.current && isMounted.current) {
         refreshPending.current = false;
-        void loadMap();
+        const refresh = loadMapRef.current;
+        if (refresh) void refresh();
       }
     }
   }, []);
 
   useEffect(() => {
+    loadMapRef.current = loadMap;
     let mounted = true;
     isMounted.current = true;
     const refresh = () => {
@@ -253,6 +258,30 @@ export function LiveSalonMap() {
     }
   }
 
+  async function handleConfigureSeat(layoutId: string) {
+    const spot = SEAT_LAYOUT[layoutId];
+    if (!spot) {
+      setErrorMessage("That service seat position is not part of the salon map.");
+      return;
+    }
+
+    setConfiguringSeatId(layoutId);
+    setErrorMessage(null);
+    try {
+      await apiRequest("/api/admin/workspace/customer-service-seats", {
+        method: "POST",
+        body: JSON.stringify({ layoutId }),
+      });
+      staticDataLoadedAt.current = 0;
+      await loadMap();
+      notify("success", `${spot.label} is configured and ready to assign.`);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Unable to configure service seat.");
+    } finally {
+      setConfiguringSeatId(null);
+    }
+  }
+
   if (isLoading) {
     return <div className="h-72 animate-pulse rounded-2xl bg-[var(--app-surface)] shadow-[var(--app-shadow)]" role="status">Loading salon map…</div>;
   }
@@ -260,7 +289,12 @@ export function LiveSalonMap() {
   return (
     <div className="space-y-3">
       {errorMessage && <p role="alert" className="rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-3 text-sm text-[var(--color-ink)]">{errorMessage}</p>}
-      <SalonMap seats={mapData} onSetStatus={(seatId, status) => void handleSetSeatStatus(seatId, status)} />
+      <SalonMap
+        seats={mapData}
+        onSetStatus={(seatId, status) => void handleSetSeatStatus(seatId, status)}
+        onConfigureSeat={(layoutId) => void handleConfigureSeat(layoutId)}
+        configuringSeatId={configuringSeatId}
+      />
       <p className="text-center text-xs text-[var(--app-ink-muted)]">
         This map shows customer service seats. Staff stations are assigned to staff and managed separately.
       </p>

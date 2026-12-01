@@ -8,6 +8,8 @@ export interface ConfirmationOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  confirmButtonVariant?: "danger" | "neutral";
+  layout?: "default" | "destructive";
 }
 
 export interface FeedbackContextValue {

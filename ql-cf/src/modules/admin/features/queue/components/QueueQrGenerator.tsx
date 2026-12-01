@@ -48,7 +48,7 @@ export function QueueQrGenerator({ queueUrl }: QueueQrGeneratorProps) {
       })
       .catch((error: unknown) => {
         console.error("Queue QR generation failed:", error);
-        if (mounted) setQrError({ url: joinUrl, message: "Unable to generate the queue QR code.", refreshCount });
+        if (mounted) setQrError({ url: joinUrl, message: "Couldn't create the QR code. Check the queue link and try again.", refreshCount });
       });
 
     return () => {
@@ -64,7 +64,7 @@ export function QueueQrGenerator({ queueUrl }: QueueQrGeneratorProps) {
         buildCustomerQueueUrl(joinUrl.trim());
         return null;
       } catch {
-        return "Enter a valid HTTP or HTTPS queue link.";
+        return "Enter a valid website address for your queue.";
       }
     })();
 
@@ -73,11 +73,11 @@ export function QueueQrGenerator({ queueUrl }: QueueQrGeneratorProps) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="flex h-36 w-36 shrink-0 items-center justify-center rounded-md bg-white p-2 ring-1 ring-mist">
           {currentQr ? (
-            <img src={currentQr} alt="QR code linking to the customer queue join page" className="h-full w-full" />
+            <img src={currentQr} alt="QR code for joining the queue" className="h-full w-full" />
           ) : currentError ? (
             <p role="alert" className="text-center text-sm text-clay">{currentError}</p>
           ) : (
-            <p role="status" className="text-sm text-ink/55">{isGenerating ? "Generating QR code…" : "QR code will appear here."}</p>
+            <div role="status" aria-label={isGenerating ? "Generating queue QR code" : "Queue QR code preview"} className="h-full w-full animate-pulse rounded bg-[var(--app-surface-soft)]" />
           )}
         </div>
         <div className="min-w-0">
@@ -90,12 +90,12 @@ export function QueueQrGenerator({ queueUrl }: QueueQrGeneratorProps) {
             <p className="mt-1 break-all text-xs text-ink/65">Enter a queue address above.</p>
           )}
           {isLocalOnlyUrl && (
-            <p className="mt-2 text-xs text-red-700" role="status">
-              This QR uses a computer-only address. Phones cannot open localhost; use the port-forwarded public URL or this computer&apos;s LAN IP (same Wi-Fi).
+            <p className="mt-2 text-xs text-[var(--app-ink-muted)]" role="status">
+              This address only opens on this computer. To test with your phone, use your computer&apos;s Wi-Fi address or the live site address.
             </p>
           )}
           {isLanPreview && (
-            <p className="mt-2 text-xs text-ink/60">Phone must use the same Wi-Fi.</p>
+            <p className="mt-2 text-xs text-ink/60">Make sure your phone is connected to the same Wi-Fi network.</p>
           )}
           {directQueueUrl && !isGenerating && (
             <button

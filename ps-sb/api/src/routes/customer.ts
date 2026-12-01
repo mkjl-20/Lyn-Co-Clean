@@ -1,7 +1,9 @@
 import { Router } from "express";
 import { createSupabaseAuthClient, getSupabaseAdmin } from "../lib/supabase.js";
+import { writeAuditLog, writeLoginAttemptAudit } from "../lib/auditLog.js";
 import { bodyIdentityKey, rateLimit, requestIpKey } from "../middleware/rateLimit.js";
 import { getAuthenticatedUser } from "./auth.js";
+import { normalizePhilippineSmsPhone, saveMarketingSmsPreference } from "../services/marketingSms.js";
 
 export const customerRouter = Router();
 
@@ -9,7 +11,7 @@ const CUSTOMER_ACCOUNT_PRIVACY_NOTICE_VERSION = "customer-account-v1";
 const customerLoginRateLimit = rateLimit([
   { key: requestIpKey, limit: 30, windowMs: 15 * 60 * 1000 },
   { key: bodyIdentityKey("identifier"), limit: 10, windowMs: 15 * 60 * 1000 },
-], "Too many sign-in attempts. Please try again later.");
+], "Too many login attempts. Please try again later.");
 
 async function getCustomerAccount(userId: string) {
   return getSupabaseAdmin()
@@ -37,6 +39,18 @@ customerRouter.post("/login", customerLoginRateLimit, async (req, res) => {
   const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier);
   const isPhone = /^\+639\d{9}$/.test(identifier);
   if ((!isEmail && !isPhone) || !password) {
+    if (identifier || password) {
+      await writeLoginAttemptAudit({
+        status: "failed",
+        channel: "customer",
+        identifier,
+        failureReason: !identifier
+          ? "missing_identifier"
+          : !isEmail && !isPhone
+            ? "invalid_identifier"
+            : "missing_password",
+      });
+    }
     res.status(400).json({ success: false, message: "Enter a valid email address or Philippine mobile number and password." });
     return;
   }
@@ -49,7 +63,13 @@ customerRouter.post("/login", customerLoginRateLimit, async (req, res) => {
         : { phone: identifier, password },
     );
     if (error || !data.user || !data.session) {
-      res.status(401).json({ success: false, message: "Invalid customer sign-in." });
+      await writeLoginAttemptAudit({
+        status: "failed",
+        channel: "customer",
+        identifier,
+        failureReason: "invalid_credentials",
+      });
+      res.status(401).json({ success: false, message: "Invalid customer login." });
       return;
     }
 
@@ -64,14 +84,34 @@ customerRouter.post("/login", customerLoginRateLimit, async (req, res) => {
       ? profile.account_role === "customer" && profile.is_active
       : data.user.user_metadata?.account_role === "customer";
     if (!isCustomer) {
+      await writeLoginAttemptAudit({
+        status: "failed",
+        channel: "customer",
+        identifier,
+        accountRole: profile?.account_role ?? "unknown",
+        failureReason: "inactive_or_unauthorized_account",
+      });
       res.status(403).json({ success: false, message: "Staff and admin accounts must use the staff portal." });
       return;
     }
 
+    const { data: account, error: accountError } = await getCustomerAccount(data.user.id);
+    if (accountError) throw accountError;
+    const actorName = account?.display_name
+      ?? (typeof data.user.user_metadata?.full_name === "string" ? data.user.user_metadata.full_name : "Customer");
+    await writeLoginAttemptAudit({
+      status: "success",
+      channel: "customer",
+      identifier,
+      actorId: null,
+      entityId: data.user.id,
+      actorName,
+      accountRole: "customer",
+    });
     res.json({ success: true, session: data.session });
   } catch (error) {
     console.error("Customer login failed:", error);
-    res.status(500).json({ success: false, message: "Unable to process customer sign-in." });
+    res.status(500).json({ success: false, message: "Unable to process customer login." });
   }
 });
 
@@ -79,7 +119,7 @@ customerRouter.get("/account", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "Sign in to load your customer account." });
+      res.status(401).json({ success: false, message: "Log in to load your customer account." });
       return;
     }
     if (!await ensureCustomerUser(user.id)) {
@@ -105,11 +145,126 @@ customerRouter.get("/account", async (req, res) => {
   }
 });
 
+customerRouter.get("/active-queue-ticket", async (req, res) => {
+  try {
+    const user = await getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ success: false, message: "Log in to view your active queue ticket." });
+      return;
+    }
+    if (!await ensureCustomerUser(user.id)) {
+      res.status(403).json({ success: false, message: "This account is not a customer account." });
+      return;
+    }
+
+    const account = await getCustomerAccount(user.id);
+    if (account.error) throw account.error;
+    if (!account.data
+      || account.data.privacy_notice_version !== CUSTOMER_ACCOUNT_PRIVACY_NOTICE_VERSION
+      || !account.data.privacy_consent_at) {
+      res.status(403).json({ success: false, message: "Accept the current customer-account privacy notice to view your queue ticket." });
+      return;
+    }
+
+    const { data: ticket, error } = await getSupabaseAdmin()
+      .from("queue_entries")
+      .select("id, ticket_number, status, position")
+      .eq("customer_account_id", user.id)
+      .in("status", ["waiting", "in_service"])
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+
+    res.json({ success: true, ticket });
+  } catch (error) {
+    console.error("Active customer queue ticket load failed:", error);
+    res.status(500).json({ success: false, message: error instanceof Error ? error.message : "Unable to load your active queue ticket." });
+  }
+});
+
+customerRouter.get("/account/marketing-preference", async (req, res) => {
+  try {
+    const user = await getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ success: false, message: "Log in to view your SMS preferences." });
+      return;
+    }
+    if (!await ensureCustomerUser(user.id)) {
+      res.status(403).json({ success: false, message: "This account is not a customer account." });
+      return;
+    }
+
+    const account = await getCustomerAccount(user.id);
+    if (account.error) throw account.error;
+    if (!account.data
+      || account.data.privacy_notice_version !== CUSTOMER_ACCOUNT_PRIVACY_NOTICE_VERSION
+      || !account.data.privacy_consent_at) {
+      res.status(403).json({ success: false, message: "Complete the current privacy notice to view SMS preferences." });
+      return;
+    }
+
+    const phone = normalizePhilippineSmsPhone(account.data.contact_number);
+    if (!phone) {
+      res.status(400).json({ success: false, message: "A valid mobile number is required for SMS preferences." });
+      return;
+    }
+    const { data, error } = await getSupabaseAdmin()
+      .from("customer_sms_preferences")
+      .select("marketing_opt_in")
+      .eq("phone_number", phone)
+      .maybeSingle();
+    if (error) throw error;
+
+    res.json({ success: true, promotionalSmsOptIn: data?.marketing_opt_in ?? false });
+  } catch (error) {
+    console.error("Customer SMS preference load failed:", error);
+    res.status(500).json({ success: false, message: error instanceof Error ? error.message : "Unable to load SMS preferences." });
+  }
+});
+
+customerRouter.patch("/account/marketing-preference", async (req, res) => {
+  try {
+    const user = await getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ success: false, message: "Log in to update your SMS preferences." });
+      return;
+    }
+    if (!await ensureCustomerUser(user.id)) {
+      res.status(403).json({ success: false, message: "This account is not a customer account." });
+      return;
+    }
+    if (typeof req.body?.promotionalSmsOptIn !== "boolean") {
+      res.status(400).json({ success: false, message: "Choose whether to receive promotional text messages." });
+      return;
+    }
+
+    const account = await getCustomerAccount(user.id);
+    if (account.error) throw account.error;
+    if (!account.data
+      || account.data.privacy_notice_version !== CUSTOMER_ACCOUNT_PRIVACY_NOTICE_VERSION
+      || !account.data.privacy_consent_at) {
+      res.status(403).json({ success: false, message: "Complete the current privacy notice to update SMS preferences." });
+      return;
+    }
+
+    await saveMarketingSmsPreference(
+      account.data.contact_number,
+      req.body.promotionalSmsOptIn,
+      "account_settings",
+    );
+    res.json({ success: true, promotionalSmsOptIn: req.body.promotionalSmsOptIn });
+  } catch (error) {
+    console.error("Customer SMS preference update failed:", error);
+    res.status(500).json({ success: false, message: error instanceof Error ? error.message : "Unable to update SMS preferences." });
+  }
+});
+
 customerRouter.post("/account", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "Sign in to set up your customer account." });
+      res.status(401).json({ success: false, message: "Log in to set up your customer account." });
       return;
     }
     if (!await ensureCustomerUser(user.id)) {
@@ -174,7 +329,7 @@ customerRouter.patch("/account", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "Sign in to update your customer account." });
+      res.status(401).json({ success: false, message: "Log in to update your customer account." });
       return;
     }
     if (!await ensureCustomerUser(user.id)) {
@@ -205,7 +360,6 @@ customerRouter.patch("/account", async (req, res) => {
       res.status(403).json({ success: false, message: "Complete the current privacy notice before updating your account." });
       return;
     }
-
     const { data, error } = await getSupabaseAdmin()
       .from("customer_accounts")
       .update({ display_name: displayName, contact_number: contactNumber })
@@ -213,6 +367,10 @@ customerRouter.patch("/account", async (req, res) => {
       .select("user_id, display_name, contact_number, privacy_consent_at, privacy_notice_version")
       .single();
     if (error) throw error;
+
+    if (existing.data.contact_number !== contactNumber) {
+      await saveMarketingSmsPreference(existing.data.contact_number, false, "account_settings");
+    }
 
     res.json({ success: true, account: data });
   } catch (error) {
@@ -225,7 +383,7 @@ customerRouter.get("/transactions", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "Sign in to view your transaction history." });
+      res.status(401).json({ success: false, message: "Log in to view your transaction history." });
       return;
     }
     if (!await ensureCustomerUser(user.id)) {

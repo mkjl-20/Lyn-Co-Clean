@@ -10,6 +10,7 @@ interface QueueProgressProps {
 }
 
 const PROGRESS_STEPS = ["Waiting", "Called", "In service", "Completed"];
+const STEP_COLORS = ["#3279a8", "#c18720", "#8252a8", "#34815f"];
 
 function getProgressStep(
   status: string,
@@ -28,7 +29,6 @@ export function QueueProgress({ status, customerStage, services = [] }: QueuePro
   const isCancelled = status === "cancelled" || customerStage === "cancelled";
   const isNoShow = status === "no_show";
   const isStopped = isCancelled || isNoShow;
-  const progressPercent = (currentStep / (PROGRESS_STEPS.length - 1)) * 100;
   const label = isCancelled ? "Cancelled" : isNoShow ? "No-show" : PROGRESS_STEPS[currentStep];
   const completedServices = services.filter((service) => service.status === "completed").length;
 
@@ -46,16 +46,22 @@ export function QueueProgress({ status, customerStage, services = [] }: QueuePro
         aria-valuetext={label}
         className="relative"
       >
-        <div className="absolute left-[12.5%] right-[12.5%] top-2.5 h-1 rounded-full bg-mist" aria-hidden="true">
-          <div
-            className={`h-full rounded-full transition-[width] duration-500 ${isStopped ? "bg-clay" : "bg-sage-deep"}`}
-            style={{ width: `${progressPercent}%` }}
-          />
+        <div className="absolute left-[12.5%] right-[12.5%] top-2.5 flex h-1 overflow-hidden rounded-full bg-mist" aria-hidden="true">
+          {[0, 1, 2].map((index) => (
+            <span
+              key={index}
+              className="h-full flex-1 transition-colors duration-500"
+              style={{
+                backgroundColor: !isStopped && currentStep > index ? STEP_COLORS[index + 1] : undefined,
+              }}
+            />
+          ))}
         </div>
         <ol className="relative grid grid-cols-4 gap-1">
           {PROGRESS_STEPS.map((step, index) => {
             const isComplete = index <= currentStep && !isStopped;
             const isCurrent = index === currentStep && !isStopped;
+            const stepColor = STEP_COLORS[index];
             return (
               <li key={step} className="flex min-w-0 flex-col items-center gap-1.5 text-center">
                 <span
@@ -63,17 +69,18 @@ export function QueueProgress({ status, customerStage, services = [] }: QueuePro
                     isStopped && index === currentStep
                       ? "border-clay bg-clay text-white"
                       : isComplete
-                        ? "border-sage-deep bg-sage-deep text-white"
+                        ? "text-white"
                         : "border-mist bg-white text-ink/40"
                   }`}
+                  style={isComplete ? { borderColor: stepColor, backgroundColor: stepColor } : undefined}
                   aria-hidden="true"
                 >
                   {index + 1}
                 </span>
                 <span className={`text-[10px] leading-tight sm:text-xs ${
-                  isCurrent ? "font-semibold text-ink" : isComplete ? "text-sage-deep" : "text-ink/45"
+                  isCurrent ? "font-semibold" : isComplete ? "font-medium" : "text-ink/45"
                 }`}>
-                  {step}
+                  <span style={isComplete ? { color: stepColor } : undefined}>{step}</span>
                 </span>
               </li>
             );
@@ -97,10 +104,11 @@ export function QueueProgress({ status, customerStage, services = [] }: QueuePro
                 <li key={service.id} className="flex items-center justify-between gap-2 text-xs">
                   <span className="min-w-0 break-words text-ink/75">{service.name}</span>
                   <span className={`shrink-0 font-medium ${
-                    service.status === "completed" ? "text-sage-deep"
+                    service.status === "completed" ? "text-[#34815f]"
                       : service.status === "cancelled" ? "text-clay"
-                        : service.status === "in_service" ? "text-sage-deep"
-                          : "text-ink/50"
+                        : service.status === "in_service" ? "text-[#8252a8]"
+                          : service.customerStage === "called" ? "text-[#c18720]"
+                            : "text-[#3279a8]"
                   }`}>
                     {serviceStatus}
                   </span>

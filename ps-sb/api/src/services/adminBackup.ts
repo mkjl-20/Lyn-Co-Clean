@@ -155,11 +155,14 @@ export async function listScheduledAdminBackups(): Promise<ScheduledBackupFiles>
     fileNames = await readdir(config.backupDirectory);
   } catch (error) {
     const code = getErrorCode(error);
+    if (code === "ENOENT" && config.backupDirectoryIsDefault) {
+      return { backups: [], available: true, message: null };
+    }
     if (code === "ENOENT" || code === "ENODEV" || code === "EIO") {
       return {
         backups: [],
         available: false,
-        message: "The configured backup drive or folder is currently unavailable.",
+        message: "The configured backup folder is currently unavailable.",
       };
     }
     throw error;
@@ -206,13 +209,13 @@ async function writeScheduledBackups(periods: BackupPeriod[]) {
   let temporaryPath: string | null = null;
 
   try {
-    await mkdir(directory, { recursive: true });
+    await mkdir(directory, { recursive: true, mode: 0o700 });
   } catch (error) {
     const code = getErrorCode(error);
     scheduledStatus.lastRunAt = new Date().toISOString();
     scheduledStatus.lastRunStatus = code === "ENOENT" || code === "ENODEV" || code === "EIO" ? "skipped" : "error";
     scheduledStatus.lastRunMessage = scheduledStatus.lastRunStatus === "skipped"
-      ? "Scheduled backup skipped because the configured flash drive or folder is unavailable."
+      ? "Scheduled backup skipped because the configured backup folder is unavailable."
       : error instanceof Error ? error.message : "Scheduled backup failed.";
     console.error("Scheduled backup failed:", error);
     return;
@@ -233,7 +236,7 @@ async function writeScheduledBackups(periods: BackupPeriod[]) {
     scheduledStatus.lastRunAt = new Date().toISOString();
     scheduledStatus.lastRunStatus = code === "ENOENT" || code === "ENODEV" || code === "EIO" ? "skipped" : "error";
     scheduledStatus.lastRunMessage = scheduledStatus.lastRunStatus === "skipped"
-      ? "Scheduled backup skipped because the configured flash drive or folder is unavailable."
+      ? "Scheduled backup skipped because the configured backup folder is unavailable."
       : error instanceof Error ? error.message : "Scheduled backup failed.";
     console.error("Scheduled backup failed:", error);
     return;
@@ -265,7 +268,7 @@ async function writeScheduledBackups(periods: BackupPeriod[]) {
     const backup = await createAdminBackup();
     for (const target of targets) {
       temporaryPath = `${target.targetPath}.${randomUUID()}.tmp`;
-      await writeFile(temporaryPath, JSON.stringify(backup, null, 2), { encoding: "utf8", flag: "wx" });
+      await writeFile(temporaryPath, JSON.stringify(backup, null, 2), { encoding: "utf8", flag: "wx", mode: 0o600 });
       await rename(temporaryPath, target.targetPath);
       temporaryPath = null;
       scheduledStatus.lastFileName = target.fileName;
@@ -276,7 +279,7 @@ async function writeScheduledBackups(periods: BackupPeriod[]) {
 
     scheduledStatus.lastRunAt = new Date().toISOString();
     scheduledStatus.lastRunStatus = "success";
-    scheduledStatus.lastRunMessage = `Scheduled ${targets.map(({ cadence }) => cadence).join(", ")} backup saved to the configured flash-drive folder.`;
+    scheduledStatus.lastRunMessage = `Scheduled ${targets.map(({ cadence }) => cadence).join(", ")} backup saved to the configured backup folder.`;
     console.info(`Scheduled backups created: ${targets.map(({ targetPath }) => targetPath).join(", ")}`);
   } catch (error) {
     if (temporaryPath) {
@@ -290,7 +293,7 @@ async function writeScheduledBackups(periods: BackupPeriod[]) {
     scheduledStatus.lastRunAt = new Date().toISOString();
     scheduledStatus.lastRunStatus = code === "ENOENT" || code === "ENODEV" || code === "EIO" ? "skipped" : "error";
     scheduledStatus.lastRunMessage = scheduledStatus.lastRunStatus === "skipped"
-      ? "Scheduled backup skipped because the configured flash drive or folder is unavailable."
+      ? "Scheduled backup skipped because the configured backup folder is unavailable."
       : error instanceof Error ? error.message : "Scheduled backup failed.";
     console.error("Scheduled backup failed:", error);
   } finally {
@@ -318,9 +321,9 @@ async function pruneScheduledBackups(directory: string, cadence: BackupCadence) 
 
 export function startScheduledAdminBackups() {
   if (!config.backupDirectory) {
-    console.warn("Scheduled backups are disabled. Set LYNQ_BACKUP_DIR to a folder on the connected flash drive.");
+    console.warn("Scheduled backups are disabled because no backup destination is configured.");
   } else {
-    console.info(`Daily, weekly, monthly, and yearly backups are scheduled for ${config.backupTime} ${config.backupTimeZone}.`);
+    console.info(`Daily, weekly, monthly, and yearly backups are scheduled for ${config.backupTime} ${config.backupTimeZone}. Set LYNQ_BACKUP_DIR to change the destination.`);
   }
 
   let lastAttemptKey = "";

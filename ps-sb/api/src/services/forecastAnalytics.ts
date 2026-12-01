@@ -21,6 +21,60 @@ export interface QueueWaitOutcome {
   actualWaitMinutes: number | null;
 }
 
+export type AnalyticsPeriod = "day" | "week" | "month" | "year";
+
+export function resolveAnalyticsDateRange(
+  period: AnalyticsPeriod,
+  date: string,
+  customFrom?: string,
+  customTo?: string,
+) {
+  const isValidDate = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  };
+  if (!isValidDate(date)) return null;
+
+  let from = date;
+  let toExclusive: Date;
+  let reportPeriod: AnalyticsPeriod | "custom" = period;
+  if (customFrom !== undefined || customTo !== undefined) {
+    if (!customFrom || !customTo || !isValidDate(customFrom) || !isValidDate(customTo) || customFrom > customTo) {
+      return null;
+    }
+    from = customFrom;
+    toExclusive = new Date(`${customTo}T00:00:00Z`);
+    toExclusive.setUTCDate(toExclusive.getUTCDate() + 1);
+    reportPeriod = "custom";
+  } else {
+    const start = new Date(`${date}T00:00:00Z`);
+    const dayOfWeek = (start.getUTCDay() + 6) % 7;
+    if (period === "week") start.setUTCDate(start.getUTCDate() - dayOfWeek);
+    if (period === "month") start.setUTCDate(1);
+    if (period === "year") start.setUTCMonth(0, 1);
+
+    toExclusive = new Date(start);
+    if (period === "day") toExclusive.setUTCDate(toExclusive.getUTCDate() + 1);
+    if (period === "week") toExclusive.setUTCDate(toExclusive.getUTCDate() + 7);
+    if (period === "month") toExclusive.setUTCMonth(toExclusive.getUTCMonth() + 1);
+    if (period === "year") toExclusive.setUTCFullYear(toExclusive.getUTCFullYear() + 1);
+    from = start.toISOString().slice(0, 10);
+  }
+
+  const toDate = new Date(toExclusive);
+  toDate.setUTCDate(toDate.getUTCDate() - 1);
+  const to = toDate.toISOString().slice(0, 10);
+  const toExclusiveDate = toExclusive.toISOString().slice(0, 10);
+  return {
+    period: reportPeriod,
+    from,
+    to,
+    startIso: new Date(`${from}T00:00:00+08:00`).toISOString(),
+    endExclusiveIso: new Date(`${toExclusiveDate}T00:00:00+08:00`).toISOString(),
+  };
+}
+
 export function summarizeQueueWaitAccuracy(outcomes: QueueWaitOutcome[]) {
   const completed = outcomes.filter((outcome) => outcome.status === "completed");
   const noShowCount = outcomes.filter((outcome) => outcome.status === "no_show").length;
@@ -32,6 +86,7 @@ export function summarizeQueueWaitAccuracy(outcomes: QueueWaitOutcome[]) {
     && Number(outcome.actualWaitMinutes) <= 720
   );
   const actualWaitMinutes = matched.map((outcome) => Number(outcome.actualWaitMinutes));
+  const predictedWaitMinutes = matched.map((outcome) => Number(outcome.predictedWaitMinutes));
   const waitMeanAbsoluteErrorMinutes = matched.length
     ? matched.reduce((sum, outcome) =>
         sum + Math.abs(Number(outcome.predictedWaitMinutes) - Number(outcome.actualWaitMinutes)), 0,
@@ -46,6 +101,9 @@ export function summarizeQueueWaitAccuracy(outcomes: QueueWaitOutcome[]) {
       : round(waitMeanAbsoluteErrorMinutes),
     averageActualWaitMinutes: actualWaitMinutes.length
       ? round(actualWaitMinutes.reduce((sum, value) => sum + value, 0) / actualWaitMinutes.length)
+      : null,
+    averagePredictedWaitMinutes: predictedWaitMinutes.length
+      ? round(predictedWaitMinutes.reduce((sum, value) => sum + value, 0) / predictedWaitMinutes.length)
       : null,
     noShowCount,
     completedCount: completed.length,

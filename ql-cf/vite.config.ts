@@ -8,32 +8,32 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["lynq-mark.svg", "lynq-icon-192.png", "lynq-icon-512.png"],
+      includeAssets: ["lyn-co-logo.jpg", "lyn-co-icon-192.png", "lyn-co-icon-512.png", "salon-login-illustration.svg"],
       manifest: {
         id: "/lyn-co/",
-        name: "LynQ Staff & Admin",
-        short_name: "LynQ",
-        description: "LynQ staff and administration workspace.",
+        name: "Lyn & Co Salon and Spa",
+        short_name: "Lyn & Co",
+        description: "Lyn & Co salon and spa customer, staff, and admin app.",
         start_url: "/lyn-co/login",
         scope: "/lyn-co/",
         display: "standalone",
-        background_color: "#f3f3f3",
-        theme_color: "#f3f3f3",
+        background_color: "#fff8fb",
+        theme_color: "#fff0f5",
         icons: [
           {
-            src: "/lynq-icon-192.png",
+            src: "/lyn-co-icon-192.png",
             sizes: "192x192",
             type: "image/png",
           },
           {
-            src: "/lynq-icon-512.png",
+            src: "/lyn-co-icon-512.png",
             sizes: "512x512",
             type: "image/png",
           },
           {
-            src: "/lynq-mark.svg",
+            src: "/lyn-co-icon-512.png",
             sizes: "any",
-            type: "image/svg+xml",
+            type: "image/png",
           },
         ],
       },
@@ -56,5 +56,8 @@ export default defineConfig({
     host: "0.0.0.0",
     port: 4173,
     strictPort: true,
+    proxy: {
+      "/api": "http://localhost:4000",
+    },
   },
 });

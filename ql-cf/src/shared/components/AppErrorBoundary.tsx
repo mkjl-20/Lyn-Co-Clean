@@ -6,14 +6,13 @@ interface AppErrorBoundaryProps {
 
 interface AppErrorBoundaryState {
   hasError: boolean;
-  errorMessage: string | null;
 }
 
 export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
-  state: AppErrorBoundaryState = { hasError: false, errorMessage: null };
+  state: AppErrorBoundaryState = { hasError: false };
 
-  static getDerivedStateFromError(error: Error): AppErrorBoundaryState {
-    return { hasError: true, errorMessage: error.message };
+  static getDerivedStateFromError(): AppErrorBoundaryState {
+    return { hasError: true };
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
@@ -25,21 +24,11 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
       return (
         <main className="flex min-h-screen items-center justify-center bg-[var(--app-canvas)] p-6 text-[var(--color-ink)]">
           <section className="w-full max-w-md rounded-3xl border border-[var(--app-border)] bg-[var(--app-surface)] p-8 text-center shadow-[var(--app-shadow)]">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--app-ink-muted)]">LynQ</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[var(--app-ink-muted)]">Lyn &amp; Co</p>
             <h1 className="mt-4 font-display text-2xl font-semibold">This page needs a refresh</h1>
             <p className="mt-2 text-sm leading-6 text-[var(--app-ink-muted)]">
               Something unexpected interrupted the page. Your account data has not been changed by this screen.
             </p>
-            {this.state.errorMessage && (
-              <details className="mt-4 text-left">
-                <summary className="cursor-pointer text-xs font-semibold text-[var(--app-ink-muted)]">
-                  Technical details
-                </summary>
-                <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--app-canvas)] p-3 text-xs text-[var(--app-ink-muted)]">
-                  {this.state.errorMessage}
-                </pre>
-              </details>
-            )}
             <button
               type="button"
               onClick={() => window.location.reload()}

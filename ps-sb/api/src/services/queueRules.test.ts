@@ -1,44 +1,59 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  isLateAppointment,
+  chooseEligibleServiceSeat,
+  canShareHairSeatWithNailService,
   queueRank,
   resolveEffectiveArrival,
+  serviceLane,
+  serviceSeatMatches,
+  shouldAutoCallAtEwt,
   staffCanPerformCategory,
+  staffMatchesServicePreference,
 } from "./queueRules.js";
 
-test("on-time appointments rank before walk-ins regardless of priority", () => {
-  assert.ok(queueRank({
-    arrivalType: "appointment",
-    priorityType: "regular",
-    lateAppointment: false,
-  }) < queueRank({
-    arrivalType: "walk_in",
-    priorityType: "vip",
-    lateAppointment: false,
-  }));
+test("FR20/NFR6: queue ranking consistently applies appointment and customer priorities", () => {
+  const rank = (arrivalType: "walk_in" | "appointment", priorityType: "regular" | "senior" | "pwd" | "vip", lateAppointment = false) =>
+    queueRank({ arrivalType, priorityType, lateAppointment });
+
+  assert.ok(rank("appointment", "regular") < rank("walk_in", "vip"));
+  assert.ok(rank("walk_in", "vip") < rank("walk_in", "senior"));
+  assert.equal(rank("walk_in", "senior"), rank("walk_in", "pwd"));
+  assert.ok(rank("walk_in", "pwd") < rank("walk_in", "regular"));
+  assert.equal(rank("appointment", "regular", true), rank("walk_in", "regular"));
 });
 
-test("priority ranks VIP first, senior and PWD equally, then regular within an arrival group", () => {
-  const rank = (priorityType: "vip" | "senior" | "pwd" | "regular") =>
-    queueRank({ arrivalType: "walk_in", priorityType, lateAppointment: false });
-
-  assert.ok(rank("vip") < rank("senior"));
-  assert.equal(rank("senior"), rank("pwd"));
-  assert.ok(rank("pwd") < rank("regular"));
-});
-
-test("late appointments become walk-ins after the grace period", () => {
-  const now = Date.now();
-  assert.equal(isLateAppointment(new Date(now - 16 * 60_000).toISOString()), true);
-  assert.equal(isLateAppointment(new Date(now - 14 * 60_000).toISOString()), false);
+test("FR20: late appointments use walk-in rules and service lanes match staff roles", () => {
   assert.equal(resolveEffectiveArrival("appointment", true), "walk_in");
   assert.equal(resolveEffectiveArrival("appointment", false), "appointment");
+  assert.equal(serviceLane("Hair Styling"), "hair");
+  assert.equal(serviceLane("Manicure"), "nails");
+  assert.equal(staffCanPerformCategory("hairstylist", "Hair Coloring"), true);
+  assert.equal(staffCanPerformCategory("receptionist", "Hair Coloring"), false);
+  assert.equal(staffMatchesServicePreference("requested-staff", "requested-staff"), true);
+  assert.equal(staffMatchesServicePreference("requested-staff", "other-staff"), false);
+  assert.equal(staffMatchesServicePreference("requested-staff", null), false);
+  assert.equal(staffMatchesServicePreference(null, "other-staff"), true);
+  assert.equal(serviceSeatMatches("Hair Coloring", "Hair", "Chair 1"), true);
+  assert.equal(serviceSeatMatches("Manicure", "Nails", "Station 1"), true);
+  assert.equal(serviceSeatMatches("Manicure", "Hair", "Chair 1"), false);
+  assert.equal(canShareHairSeatWithNailService("Foot Spa", "Hair", "Hair Chair 1", true), true);
+  assert.equal(canShareHairSeatWithNailService("Foot Spa", "Hair", "Hair Chair 1", false), false);
+  assert.equal(canShareHairSeatWithNailService("Hair Rebond", "Hair", "Hair Chair 1", true), false);
 });
 
-test("service eligibility matches staff lanes", () => {
-  assert.equal(staffCanPerformCategory("hairstylist", "Hair"), true);
-  assert.equal(staffCanPerformCategory("hairstylist", "Stylist"), true);
-  assert.equal(staffCanPerformCategory("nail_technician", "Manicure"), true);
-  assert.equal(staffCanPerformCategory("hairstylist", "Pedicure"), false);
+test("fixed staff seats do not fall back when unavailable", () => {
+  const seats = [{ id: "seat-1" }, { id: "seat-2" }];
+  assert.equal(chooseEligibleServiceSeat(seats, null, "seat-3"), null);
+  assert.deepEqual(chooseEligibleServiceSeat(seats, "seat-2", "seat-1"), seats[0]);
+  assert.deepEqual(chooseEligibleServiceSeat(seats, null, null), seats[0]);
+});
+
+test("automatic calls wait for zero EWT and do not call future appointments early", () => {
+  const now = Date.parse("2026-11-18T10:00:00Z");
+  assert.equal(shouldAutoCallAtEwt(0, null, now), true);
+  assert.equal(shouldAutoCallAtEwt(0.1, null, now), false);
+  assert.equal(shouldAutoCallAtEwt(null, null, now), false);
+  assert.equal(shouldAutoCallAtEwt(0, "2026-11-18T10:01:00Z", now), false);
+  assert.equal(shouldAutoCallAtEwt(0, "2026-11-18T09:59:00Z", now), true);
 });

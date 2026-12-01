@@ -4,8 +4,8 @@ import { Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchPar
 import { ProtectedRoute } from "../shared/routes/ProtectedRoute";
 
 import { StaffPresenceLayout } from "../modules/staff/StaffPresenceLayout";
+import { StaffWorkspaceLayout } from "../modules/staff/components/StaffWorkspaceLayout";
 import { AdminLayout } from "../modules/admin/components/AdminLayout";
-import { DeviceHeartbeatReporter, type DeviceHeartbeatStatus } from "../shared/features/deviceMonitoring/DeviceHeartbeatReporter";
 import { NotFoundPage } from "../shared/components/NotFoundPage";
 
 const LoginPage = lazy(() => import("../modules/auth/pages/LoginPage").then((module) => ({ default: module.LoginPage })));
@@ -19,14 +19,15 @@ const StaffProfilePage = lazy(() => import("../modules/staff/features/profile/pa
 const StaffChangePasswordPage = lazy(() => import("../modules/staff/features/profile/pages/StaffChangePasswordPage"));
 const StaffPosPage = lazy(() => import("../modules/staff/features/pointOfSale/pages/StaffPosPage"));
 const CustomerJoinPage = lazy(() => import("../modules/customer/features/queue/pages/CustomerJoinPage").then((module) => ({ default: module.CustomerJoinPage })));
+const CustomerLandingPage = lazy(() => import("../modules/customer/features/queue/pages/CustomerLandingPage").then((module) => ({ default: module.CustomerLandingPage })));
 const QueueStatusPage = lazy(() => import("../modules/customer/features/queue/pages/QueueStatusPage").then((module) => ({ default: module.QueueStatusPage })));
 const PaymentReceiptPage = lazy(() => import("../modules/customer/features/queue/pages/PaymentReceiptPage").then((module) => ({ default: module.PaymentReceiptPage })));
 const CustomerAccountPage = lazy(() => import("../modules/customer/features/account/pages/CustomerAccountPage").then((module) => ({ default: module.CustomerAccountPage })));
+const CustomerSignupPage = lazy(() => import("../modules/customer/features/account/pages/CustomerAccountPage").then((module) => ({ default: module.CustomerSignupPage })));
 const StaffManagementPage = lazy(() => import("../modules/admin/features/staff/pages/StaffManagementPage"));
 const AdminModulePage = lazy(() => import("../modules/admin/features/businessModules/pages/AdminModulePage").then((module) => ({ default: module.AdminModulePage })));
 const AdminTvPage = lazy(() => import("../modules/admin/features/tv/pages/AdminTvPage").then((module) => ({ default: module.AdminTvPage })));
 const AdminAccountPage = lazy(() => import("../modules/admin/features/account/pages/AdminAccountPage").then((module) => ({ default: module.AdminAccountPage })));
-const AdminDeviceMonitoringPage = lazy(() => import("../modules/admin/features/deviceMonitoring/pages/AdminDeviceMonitoringPage").then((module) => ({ default: module.AdminDeviceMonitoringPage })));
 
 export function AppRoutes() {
   return (
@@ -43,14 +44,20 @@ export function AppRoutes() {
         path="/"
         element={<CustomerQueueLanding />}
       />
+      <Route path="/join-queue" element={<CustomerJoinPage />} />
       <Route path="/kiosk" element={<KioskSession />}>
         <Route index element={<CustomerJoinPage />} />
         <Route path="queue-status/:entryId" element={<QueueStatusPage />} />
+        <Route path="queue-ticket/:entryId" element={<QueueStatusPage />} />
       </Route>
 
       {/* Customer tracks queue */}
       <Route
         path="/queue-status/:entryId"
+        element={<QueueStatusPage />}
+      />
+      <Route
+        path="/queue-ticket/:entryId"
         element={<QueueStatusPage />}
       />
       <Route
@@ -60,6 +67,10 @@ export function AppRoutes() {
       <Route
         path="/customer-account"
         element={<CustomerAccountPage />}
+      />
+      <Route
+        path="/customer-signup"
+        element={<CustomerSignupPage />}
       />
 
       <Route
@@ -78,7 +89,19 @@ export function AppRoutes() {
       />
       <Route
         path="/staff/login"
-        element={<Navigate to="/lyn-co/login" replace />}
+        element={<Navigate to="/lyn-co/staff/login" replace />}
+      />
+      <Route
+        path="/admin/login"
+        element={<Navigate to="/lyn-co/admin/login" replace />}
+      />
+      <Route
+        path="/lyn-co/staff/login"
+        element={<LoginPage />}
+      />
+      <Route
+        path="/lyn-co/admin/login"
+        element={<LoginPage />}
       />
       <Route
         path="/lyn-co/login"
@@ -119,35 +142,36 @@ export function AppRoutes() {
         }
       >
         <Route element={<StaffPresenceLayout />}>
-        <Route
-          path="/lyn-co/staff"
-          element={<StaffDashboardPage />}
-        />
+          <Route element={<StaffWorkspaceLayout />}>
+            <Route
+              path="/lyn-co/staff"
+              element={<StaffDashboardPage />}
+            />
 
-        <Route
-          path="/lyn-co/staff/queue"
-          element={<StaffQueuePage />}
-        />
+            <Route
+              path="/lyn-co/staff/queue"
+              element={<StaffQueuePage />}
+            />
+            <Route
+              path="/lyn-co/staff/pos"
+              element={<StaffPosPage />}
+            />
 
-        <Route
-          path="/lyn-co/staff/pos"
-          element={<StaffPosPage />}
-        />
+            <Route
+              path="/lyn-co/staff/history"
+              element={<StaffHistoryPage />}
+            />
 
-        <Route
-          path="/lyn-co/staff/history"
-          element={<StaffHistoryPage />}
-        />
+            <Route
+              path="/lyn-co/staff/profile"
+              element={<StaffProfilePage />}
+            />
 
-        <Route
-          path="/lyn-co/staff/profile"
-          element={<StaffProfilePage />}
-        />
-
-        <Route
-          path="/lyn-co/staff/change-password"
-          element={<StaffChangePasswordPage />}
-        />
+            <Route
+              path="/lyn-co/staff/change-password"
+              element={<StaffChangePasswordPage />}
+            />
+          </Route>
         </Route>
       </Route>
 
@@ -182,7 +206,6 @@ export function AppRoutes() {
           path="/lyn-co/admin/queue"
           element={<AdminQueuePage />}
         />
-
         {/* Analytics */}
         <Route
           path="/lyn-co/admin/analytics"
@@ -190,9 +213,13 @@ export function AppRoutes() {
         />
 
         <Route path="/lyn-co/admin/tv" element={<AdminTvPage />} />
-        <Route path="/lyn-co/admin/devices" element={<AdminDeviceMonitoringPage />} />
         <Route path="/lyn-co/admin/account" element={<AdminAccountPage />} />
         <Route path="/lyn-co/admin/change-password" element={<StaffChangePasswordPage />} />
+
+        <Route
+          path="/lyn-co/admin/module/forecasting"
+          element={<Navigate to="/lyn-co/admin/analytics" replace />}
+        />
 
         <Route
           path="/lyn-co/admin/module/:module"
@@ -210,7 +237,7 @@ export function AppRoutes() {
 
 function CustomerQueueLanding() {
   const [searchParams] = useSearchParams();
-  return searchParams.has("track") ? <QueueStatusPage /> : <CustomerJoinPage />;
+  return searchParams.has("track") ? <QueueStatusPage /> : <CustomerLandingPage />;
 }
 
 function LegacyStaffRedirect() {
@@ -229,10 +256,28 @@ function LegacyAdminRedirect() {
 
 function PageLoading() {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[var(--app-canvas)] text-[var(--app-ink-muted)]" role="status">
-      <div className="flex items-center gap-3 text-sm">
-        <span className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--app-border)] border-t-[var(--app-accent)]" aria-hidden="true" />
-        Loading LynQ…
+    <main className="min-h-screen bg-[var(--app-canvas)] px-4 py-8 sm:px-6 lg:px-8" role="status" aria-label="Loading page">
+      <span className="sr-only">Loading Lyn &amp; Co…</span>
+      <div aria-hidden="true" className="mx-auto max-w-7xl animate-pulse space-y-6">
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded-xl bg-[var(--app-surface-soft)]" />
+          <div className="space-y-2">
+            <div className="h-5 w-40 rounded bg-[var(--app-surface-soft)]" />
+            <div className="h-3 w-28 rounded bg-[var(--app-surface-soft)]" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {Array.from({ length: 4 }, (_, index) => (
+            <div key={index} className="h-24 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
+              <div className="h-3 w-2/5 rounded bg-[var(--app-surface-soft)]" />
+              <div className="mt-5 h-6 w-1/3 rounded bg-[var(--app-surface-soft)]" />
+            </div>
+          ))}
+        </div>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(16rem,0.7fr)]">
+          <div className="h-64 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)]" />
+          <div className="h-64 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)]" />
+        </div>
       </div>
     </main>
   );
@@ -243,36 +288,48 @@ const KIOSK_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 function KioskSession() {
   const navigate = useNavigate();
   const [resetKey, setResetKey] = useState(0);
-  const [deviceStatus, setDeviceStatus] = useState<DeviceHeartbeatStatus>("online");
 
   useEffect(() => {
     let timer: number;
-    const reportProblem = () => setDeviceStatus("needs_attention");
-    const resetIdleTimer = () => {
+    let lastActivityAt = Date.now();
+    const expireSession = () => {
+      setResetKey((current) => current + 1);
+      void navigate("/kiosk", { replace: true });
+      lastActivityAt = Date.now();
+      scheduleIdleTimeout();
+    };
+    const scheduleIdleTimeout = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        setResetKey((current) => current + 1);
-        void navigate("/kiosk", { replace: true });
-      }, KIOSK_IDLE_TIMEOUT_MS);
+      const remaining = KIOSK_IDLE_TIMEOUT_MS - (Date.now() - lastActivityAt);
+      if (remaining <= 0) {
+        expireSession();
+        return;
+      }
+      timer = window.setTimeout(expireSession, remaining);
+    };
+    const recordActivity = () => {
+      if (document.visibilityState === "hidden") return;
+      lastActivityAt = Date.now();
+      scheduleIdleTimeout();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") scheduleIdleTimeout();
     };
 
-    const activityEvents = ["pointerdown", "keydown", "touchstart"] as const;
-    activityEvents.forEach((event) => window.addEventListener(event, resetIdleTimer));
-    window.addEventListener("error", reportProblem);
-    window.addEventListener("unhandledrejection", reportProblem);
-    resetIdleTimer();
+    const activityEvents = ["pointerdown", "keydown", "touchstart", "input", "change", "wheel"] as const;
+    activityEvents.forEach((event) => window.addEventListener(event, recordActivity));
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    scheduleIdleTimeout();
 
     return () => {
       window.clearTimeout(timer);
-      activityEvents.forEach((event) => window.removeEventListener(event, resetIdleTimer));
-      window.removeEventListener("error", reportProblem);
-      window.removeEventListener("unhandledrejection", reportProblem);
+      activityEvents.forEach((event) => window.removeEventListener(event, recordActivity));
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [navigate]);
 
   return (
     <div key={resetKey}>
-      <DeviceHeartbeatReporter kind="kiosk" deviceId="kiosk-main" status={deviceStatus} />
       <Outlet />
     </div>
   );

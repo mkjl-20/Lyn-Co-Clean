@@ -9,7 +9,7 @@ interface StaffRoleOption {
 
 const STAFF_ROLES: StaffRoleOption[] = [
   { role_key: "hairstylist", label: "Hairstylist" },
-  { role_key: "manicurist", label: "Manicurist" },
+  { role_key: "nail_technician", label: "Nail Technician" },
   { role_key: "pedicurist", label: "Pedicurist" },
   { role_key: "receptionist", label: "Receptionist" },
 ];
@@ -17,7 +17,7 @@ const STAFF_ROLES: StaffRoleOption[] = [
 export function RegisterStaffDialog({ onSuccess }: { onSuccess: () => void }) {
   const [username, setUsername] = useState("");
   const [fullName, setFullName] = useState("");
-  const [staffRole, setStaffRole] = useState(STAFF_ROLES[0].role_key);
+  const [staffRoles, setStaffRoles] = useState<string[]>([STAFF_ROLES[0].role_key]);
   const [temporaryPassword, setTemporaryPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -29,7 +29,11 @@ export function RegisterStaffDialog({ onSuccess }: { onSuccess: () => void }) {
     setIsSubmitting(true);
 
     try {
-      await createStaffAccount({ username, fullName, staffRole, temporaryPassword });
+      if (staffRoles.length === 0 || staffRoles.length > 2) {
+        setErrorMessage("Choose one or two staff role tags.");
+        return;
+      }
+      await createStaffAccount({ username, fullName, staffRoles, temporaryPassword });
       onSuccess();
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to create account.");
@@ -54,14 +58,23 @@ export function RegisterStaffDialog({ onSuccess }: { onSuccess: () => void }) {
         className="w-full rounded-md border px-3 py-2"
         required
       />
-      <select
-        value={staffRole}
-        onChange={(e) => setStaffRole(e.target.value)}
-        className="dashboard-filter-control w-full"
-        required
-      >
-        {STAFF_ROLES.map((role) => <option key={role.role_key} value={role.role_key}>{role.label}</option>)}
-      </select>
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-semibold">Staff role tags (choose up to 2)</legend>
+        {STAFF_ROLES.map((role) => (
+          <label key={role.role_key} className="flex items-center gap-2 rounded-lg border border-mist px-3 py-2 text-sm">
+            <input
+              type="checkbox"
+              checked={staffRoles.includes(role.role_key)}
+              disabled={!staffRoles.includes(role.role_key) && staffRoles.length >= 2}
+              onChange={() => setStaffRoles((current) => current.includes(role.role_key)
+                ? current.filter((value) => value !== role.role_key)
+                : current.length < 2 ? [...current, role.role_key] : current)}
+              className="size-4 accent-sage-deep"
+            />
+            {role.label}
+          </label>
+        ))}
+      </fieldset>
       <div className="relative">
         <input
           type={showPassword ? "text" : "password"}

@@ -21,9 +21,9 @@ export function PhilippinePhoneInput({
   readOnly = false,
 }: PhilippinePhoneInputProps) {
   return (
-    <div className={`phone-number-field flex min-h-11 w-full items-center overflow-hidden rounded-lg border border-mist bg-white text-ink transition focus-within:border-sage-deep focus-within:ring-1 focus-within:ring-sage-deep/20 ${readOnly ? "bg-porcelain/40" : ""} ${className}`}>
-      <span aria-hidden="true" className="shrink-0 border-r border-mist px-3 text-xs font-medium tracking-wide text-ink/60">
-        PH&nbsp; +63
+    <div className={`phone-number-field flex min-h-11 w-full items-center overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-ink)] transition ${readOnly ? "opacity-70" : ""} ${className}`}>
+      <span aria-hidden="true" className="flex min-h-10 shrink-0 items-center border-r border-[var(--app-border)] bg-[var(--app-accent-soft)] px-3 text-sm font-semibold text-[var(--app-ink)]">
+        +63
       </span>
       <input
         id={id}
@@ -38,7 +38,7 @@ export function PhilippinePhoneInput({
         value={formatPhilippinePhoneInput(value)}
         onChange={(event) => onChange(normalizePhilippinePhoneInput(event.target.value))}
         placeholder="9XX XXX XXXX"
-        className="phone-number-input min-h-11 min-w-0 flex-1 border-0 bg-transparent px-3 py-2.5 text-base text-ink outline-none focus:outline-none focus:ring-0 focus:shadow-none"
+        className="phone-number-input min-h-10 min-w-0 flex-1 border-0 bg-transparent px-3 py-2 text-sm text-[var(--app-ink)] outline-none focus:outline-none focus:ring-0 focus:shadow-none"
       />
     </div>
   );

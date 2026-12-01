@@ -4,7 +4,6 @@ import { supabaseClient } from "@/shared/lib/supabaseClient";
 export interface HourlyForecast {
   hour: number;
   movingAverage: number;
-  linearRegression: number;
   hybrid: number;
 }
 
@@ -12,8 +11,15 @@ export interface HybridForecast {
   method: string;
   source: string;
   hourly: HourlyForecast[];
-  slope: number;
-  intercept: number;
+  demandModel: {
+    active: boolean;
+    trainingDays: number;
+    nTrain: number;
+    nTest: number;
+    maeTest: number | null;
+    baselineMae: number | null;
+    r2Test: number | null;
+  };
   ewtMinutes: number;
   waitingCount: number;
   remainingMinutes: number;
@@ -31,7 +37,7 @@ export interface AnalyticsSnapshot {
 
 export interface MonthlyForecast {
   history: { month: string; count: number }[];
-  forecast: { month: string; movingAverage: number; linearRegression: number; hybrid: number }[];
+  forecast: { month: string; movingAverage: number; hybrid: number }[];
 }
 
 export interface StaffingRecommendation {
@@ -58,6 +64,7 @@ export interface ForecastAccuracy {
   linkedOutcomeCount: number;
   waitMeanAbsoluteErrorMinutes: number | null;
   noShowBrierScore: number | null;
+  averagePredictedWaitMinutes: number | null;
   message: string;
   observedOutcomes: {
     completedCount: number;
@@ -66,15 +73,6 @@ export interface ForecastAccuracy {
     actualWaitSampleCount: number;
     averageActualWaitMinutes: number | null;
   };
-}
-
-export interface EwtModel {
-  slope: number;
-  intercept: number;
-  r2: number | null;
-  n: number;
-  valid: boolean;
-  fitted_at: string | null;
 }
 
 export interface EwtRollupLog {
@@ -86,47 +84,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseEwtModel(value: unknown): EwtModel | null {
-  if (value === null || value === undefined) return null;
-  if (!isRecord(value)
-    || typeof value.slope !== "number"
-    || typeof value.intercept !== "number"
-    || (typeof value.r2 !== "number" && value.r2 !== null)
-    || typeof value.n !== "number"
-    || typeof value.valid !== "boolean"
-    || (typeof value.fitted_at !== "string" && value.fitted_at !== null)) {
-    throw new Error("The stored EWT model has an unexpected format.");
-  }
-
-  return {
-    slope: value.slope,
-    intercept: value.intercept,
-    r2: value.r2,
-    n: value.n,
-    valid: value.valid,
-    fitted_at: value.fitted_at,
-  };
-}
-
-export async function fetchEwtAnalytics(): Promise<{
-  model: EwtModel | null;
-  dailyAccuracy: EwtRollupLog[];
-}> {
-  const [modelResult, logsResult] = await Promise.all([
-    supabaseClient
-      .from("system_settings")
-      .select("value")
-      .eq("key", "ewt_model")
-      .maybeSingle(),
-    supabaseClient
-      .from("forecast_logs")
-      .select("created_at, payload")
-      .contains("payload", { source: "ewt_rollup" })
-      .order("created_at", { ascending: false })
-      .limit(30),
-  ]);
-
-  if (modelResult.error) throw new Error(modelResult.error.message);
+export async function fetchEwtAnalytics(): Promise<{ dailyAccuracy: EwtRollupLog[] }> {
+  const logsResult = await supabaseClient
+    .from("forecast_logs")
+    .select("created_at, payload")
+    .contains("payload", { source: "ewt_rollup" })
+    .order("created_at", { ascending: false })
+    .limit(30);
   if (logsResult.error) throw new Error(logsResult.error.message);
 
   const dailyAccuracy = (logsResult.data ?? []).map((row): EwtRollupLog => {
@@ -136,14 +100,19 @@ export async function fetchEwtAnalytics(): Promise<{
     return { created_at: row.created_at, payload: row.payload };
   });
 
-  return {
-    model: parseEwtModel(modelResult.data?.value),
-    dailyAccuracy,
-  };
+  return { dailyAccuracy };
 }
 
-export async function fetchAnalyticsForecast(period: "day" | "week" | "month" | "year", date: string) {
+export async function fetchAnalyticsForecast(
+  period: "day" | "week" | "month" | "year",
+  date: string,
+  range?: { from: string; to: string },
+) {
   const search = new URLSearchParams({ period, date });
+  if (range) {
+    search.set("from", range.from);
+    search.set("to", range.to);
+  }
   return apiRequest<{
     snapshot: AnalyticsSnapshot;
     forecast: HybridForecast;

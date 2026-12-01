@@ -41,22 +41,33 @@ export async function sendQueueSms(input: {
     return { sent: false, reason: "guest_no_phone" as const };
   }
 
+  if (!config.smsApiKey || !config.smsGatewayUrl) {
+    console.warn("Queue SMS not sent: configure SMS_GATEWAY_URL and SMS_API_KEY.", {
+      milestone: input.milestone,
+    });
+    return { sent: false, reason: "gateway_not_configured" as const };
+  }
+
   const salonName = (await getSalonSettings()).salonName;
   const body = MESSAGES[input.milestone](input.customerName, salonName, input.extra);
+  await sendSmsMessage(input.phone, body);
+  return { sent: true as const };
+}
 
+export async function sendSmsMessage(phone: string, body: string) {
   if (!config.smsApiKey || !config.smsGatewayUrl) {
-    console.info("[sms:stub]", { to: input.phone, milestone: input.milestone, body });
-    return { sent: false, reason: "gateway_not_configured" as const };
+    throw new Error("SMS gateway is not configured.");
   }
 
   const response = await fetch(config.smsGatewayUrl, {
     method: "POST",
+    signal: AbortSignal.timeout(12_000),
     headers: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
       api_token: config.smsApiKey,
-      phone_number: input.phone,
+      phone_number: phone,
       message: body,
     }),
   });

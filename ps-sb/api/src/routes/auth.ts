@@ -1,15 +1,16 @@
 import { Router, type Request } from "express";
 import { createSupabaseAuthClient, getSupabase, getSupabaseAdmin } from "../lib/supabase.js";
 import { config } from "../config.js";
-import { writeAuditLog } from "../lib/auditLog.js";
+import { writeAuditLog, writeLoginAttemptAudit } from "../lib/auditLog.js";
 import { bodyIdentityKey, rateLimit, requestIpKey } from "../middleware/rateLimit.js";
+import { normalizeStaffContactPhone } from "../services/staffContact.js";
 
 export const authRouter = Router();
 
 const loginRateLimit = rateLimit([
   { key: requestIpKey, limit: 30, windowMs: 15 * 60 * 1000 },
   { key: bodyIdentityKey("username"), limit: 10, windowMs: 15 * 60 * 1000 },
-], "Too many sign-in attempts. Please try again later.");
+], "Too many login attempts. Please try again later.");
 
 const passwordResetRateLimit = rateLimit([
   { key: requestIpKey, limit: 10, windowMs: 60 * 60 * 1000 },
@@ -33,18 +34,25 @@ authRouter.post("/login", loginRateLimit, async (req, res) => {
   const password = typeof req.body?.password === "string" ? req.body.password : "";
 
   if (!username || !password) {
-    res.status(400).json({ success: false, message: !username ? "Username is required." : "Password is required." });
+    await writeLoginAttemptAudit({
+      status: "failed",
+      channel: "staff",
+      identifier: username,
+      failureReason: !username ? "missing_identifier" : "missing_password",
+    });
+    res.status(400).json({ success: false, message: !username ? "Email or username is required." : "Password is required." });
     return;
   }
 
   try {
     const supabase = getSupabase();
     let canonicalUsername = username;
+    let resolvedEmail = username.includes("@") ? username : "";
 
     if (!username.includes("@")) {
       const { data: profiles, error: profileLookupError } = await getSupabaseAdmin()
         .from("profiles")
-        .select("username, account_role, is_active, must_change_password")
+        .select("id, username, account_role, is_active, must_change_password")
         .eq("is_active", true);
       if (profileLookupError) throw profileLookupError;
       const normalized = username.replace(/(\D)0+(\d)/, "$1$2");
@@ -54,11 +62,16 @@ authRouter.post("/login", loginRateLimit, async (req, res) => {
       });
       if (profile) {
         canonicalUsername = String(profile.username).toLowerCase();
+        const { data: authUserData, error: authUserError } = await getSupabaseAdmin()
+          .auth.admin.getUserById(profile.id);
+        if (authUserError) throw authUserError;
+        resolvedEmail = authUserData.user.email?.trim().toLowerCase()
+          || `${canonicalUsername}@lynq.internal`;
       }
     }
 
-    const emailCandidates = canonicalUsername.includes("@")
-      ? [canonicalUsername]
+    const emailCandidates = resolvedEmail
+      ? [resolvedEmail]
       : [`${canonicalUsername}@lynq.internal`, canonicalUsername];
     let data: Awaited<ReturnType<typeof supabase.auth.signInWithPassword>>["data"] = { user: null, session: null };
     let error: Awaited<ReturnType<typeof supabase.auth.signInWithPassword>>["error"] = null;
@@ -73,32 +86,60 @@ authRouter.post("/login", loginRateLimit, async (req, res) => {
       error = result.error;
     }
 
+    if (error?.code === "email_not_confirmed" || error?.message.toLowerCase().includes("email not confirmed")) {
+      await writeLoginAttemptAudit({
+        status: "failed",
+        channel: "staff",
+        identifier: username,
+        failureReason: "email_not_confirmed",
+      });
+      res.status(403).json({ success: false, message: "Please verify your email before signing in." });
+      return;
+    }
+
     if (error || !data.user?.email) {
+      await writeLoginAttemptAudit({
+        status: "failed",
+        channel: "staff",
+        identifier: username,
+        failureReason: "invalid_credentials",
+      });
       res.status(401).json({ success: false, message: "Invalid username or password." });
       return;
     }
 
     const { data: profileData, error: profileError } = await getSupabaseAdmin()
       .from("profiles")
-      .select("id, username, full_name, account_role, staff_role, is_active, must_change_password")
+      .select("id, username, full_name, account_role, staff_role, contact_phone, is_active, must_change_password")
       .eq("id", data.user.id)
       .maybeSingle();
     if (profileError) throw profileError;
     if (!profileData
       || !profileData.is_active
       || (profileData.account_role !== "staff" && profileData.account_role !== "admin")) {
-      res.status(401).json({ success: false, message: "Invalid username or password." });
+      await writeLoginAttemptAudit({
+        status: "failed",
+        channel: "staff",
+        identifier: username,
+        accountRole: profileData?.account_role,
+        failureReason: "inactive_or_unauthorized_account",
+      });
+      res.status(401).json({
+        success: false,
+        message: "Invalid email, username, or password.",
+      });
       return;
     }
 
     const accountRole = profileData.account_role;
-    await writeAuditLog({
+    await writeLoginAttemptAudit({
+      status: "success",
+      channel: "staff",
+      identifier: profileData.username ?? username,
       actorId: data.user.id,
-      action: "auth.login",
-      entityType: "session",
       entityId: data.user.id,
-      summary: `${profileData.full_name ?? canonicalUsername} signed in.`,
-      metadata: { username: profileData.username, accountRole },
+      actorName: profileData.full_name ?? canonicalUsername,
+      accountRole,
     });
     res.json({
       success: true,
@@ -109,6 +150,7 @@ authRouter.post("/login", loginRateLimit, async (req, res) => {
         full_name: profileData.full_name ?? canonicalUsername,
         account_role: accountRole,
         staff_role: profileData.staff_role,
+        contact_phone: profileData.contact_phone,
         is_active: profileData.is_active,
         must_change_password: profileData.must_change_password,
       },
@@ -120,7 +162,7 @@ authRouter.post("/login", loginRateLimit, async (req, res) => {
     res.status(500).json({
       success: false,
       message: auditFailed
-        ? "Unable to record sign-in activity. Please retry or contact an administrator."
+        ? "Unable to record login activity. Please retry or contact an administrator."
         : "Unable to process login.",
     });
   }
@@ -155,30 +197,40 @@ authRouter.post("/logout", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
 
     const { data: profile, error } = await getSupabaseAdmin()
       .from("profiles")
-      .select("username, full_name")
+      .select("username, full_name, account_role")
       .eq("id", user.id)
       .maybeSingle();
     if (error) throw error;
 
-    if (!profile) {
-      console.warn(`Logout audit skipped: no staff profile exists for authenticated user ${user.id}.`);
-      res.json({ success: true, auditRecorded: false });
-      return;
-    }
+    const { data: customer, error: customerError } = await getSupabaseAdmin()
+      .from("customer_accounts")
+      .select("display_name")
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (customerError) throw customerError;
+    const accountRole = profile?.account_role
+      ?? (customer ? "customer" : typeof user.user_metadata?.account_role === "string" ? user.user_metadata.account_role : "unknown");
+    const actorName = profile?.full_name
+      ?? customer?.display_name
+      ?? (typeof user.user_metadata?.full_name === "string" ? user.user_metadata.full_name : null)
+      ?? (profile?.username ?? "User");
 
     await writeAuditLog({
       actorId: user.id,
       action: "auth.logout",
       entityType: "session",
       entityId: user.id,
-      summary: `${profile.full_name ?? profile.username} signed out.`,
-      metadata: { username: profile.username },
+      summary: `${actorName} logged out.`,
+      metadata: {
+        accountRole,
+        ...(profile?.username ? { username: profile.username } : {}),
+      },
     });
     res.json({ success: true });
   } catch (error) {
@@ -191,7 +243,7 @@ authRouter.patch("/profile", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
 
@@ -200,13 +252,21 @@ authRouter.patch("/profile", async (req, res) => {
       res.status(400).json({ success: false, message: "Enter a name between 1 and 120 characters." });
       return;
     }
+    const hasContactPhone = Object.prototype.hasOwnProperty.call(req.body ?? {}, "contactPhone");
+    const contactPhone = hasContactPhone ? normalizeStaffContactPhone(req.body.contactPhone) : null;
+    if (hasContactPhone && contactPhone === undefined) {
+      res.status(400).json({ success: false, message: "Enter a valid Philippine contact number or leave it blank." });
+      return;
+    }
 
     const supabase = getSupabaseAdmin();
+    const updates: { full_name: string; contact_phone?: string | null } = { full_name: fullName };
+    if (hasContactPhone) updates.contact_phone = contactPhone;
     const { data: profile, error } = await supabase
       .from("profiles")
-      .update({ full_name: fullName })
+      .update(updates)
       .eq("id", user.id)
-      .select("id, username, full_name, account_role, staff_role, is_active, must_change_password")
+      .select("id, username, full_name, account_role, staff_role, contact_phone, is_active, must_change_password")
       .maybeSingle();
     if (error) throw error;
     if (!profile) {
@@ -220,7 +280,7 @@ authRouter.patch("/profile", async (req, res) => {
       entityType: "profile",
       entityId: user.id,
       summary: `Updated account profile for ${profile.full_name}.`,
-      metadata: { fullName: profile.full_name },
+      metadata: { fullName: profile.full_name, hasContactPhone: Boolean(profile.contact_phone) },
     });
     res.json({ success: true, profile });
   } catch (error) {
@@ -249,7 +309,7 @@ authRouter.post("/change-password", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "You must be signed in." });
+      res.status(401).json({ success: false, message: "You must be logged in." });
       return;
     }
 

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Download, Ellipsis, HardDriveDownload, ReceiptText, RotateCcw, Scissors, Sparkles, Upload } from "lucide-react";
-import { apiDownload, apiRequest, apiRequestWithProgress } from "@/shared/lib/apiClient";
+import { ApiError, apiDownload, apiRequest, apiRequestWithProgress } from "@/shared/lib/apiClient";
 import { StatusBadge } from "@/shared/components/StatusBadge";
 import { PaginationControls } from "@/shared/components/PaginationControls";
+import { DashboardSkeletonGrid } from "@/shared/components/DashboardSkeletonGrid";
 import { paginateItems } from "@/shared/lib/pagination";
 import { formatTicketNumber } from "@/shared/lib/ticketNumber";
 import { useAuth } from "@/shared/context/useAuth";
+import { hasStaffRole } from "@/shared/lib/staffRoles";
 import { DownloadFeedback, type DownloadFeedbackState } from "../../../components/DownloadFeedback";
 import { PhilippinePhoneInput } from "@/shared/components/PhilippinePhoneInput";
 import { useFeedback } from "@/shared/components/FeedbackContext";
@@ -17,11 +19,13 @@ interface TaggedCustomer {
   contact_number: string;
   display_name: string;
   is_vip: boolean;
+  has_account: boolean;
 }
 
 interface Promotion {
   id: string;
   title: string;
+  promo_code: string | null;
   description: string | null;
   discount_type: "percent" | "fixed";
   discount_value: number;
@@ -50,6 +54,7 @@ function promotionStatus(promotion: Promotion, now = Date.now()): PromotionStatu
 function emptyPromotionForm() {
   return {
     title: "",
+    promoCode: "",
     description: "",
     discountType: "percent" as "percent" | "fixed",
     discountValue: "10",
@@ -219,6 +224,33 @@ const REPORT_TYPES: { id: ReportType; label: string; description: string }[] = [
   { id: "service-log", label: "Service & transaction log", description: "Visit-level services, completion times, prices, and checkout details." },
 ];
 
+function isReportRow(value: unknown): value is Record<string, string | number | null> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.values(value).every((item) =>
+    item === null || typeof item === "string" || (typeof item === "number" && Number.isFinite(item)),
+  );
+}
+
+function isReport(value: unknown): value is Report {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return REPORT_TYPES.some(({ id }) => id === candidate.reportType)
+    && typeof candidate.from === "string"
+    && typeof candidate.to === "string"
+    && ["visits", "completed", "noShowRate", "appointments", "transactions", "revenue", "discounts"]
+      .every((key) => typeof candidate[key] === "number" && Number.isFinite(candidate[key]))
+    && Array.isArray(candidate.revenueByPaymentMethod)
+    && candidate.revenueByPaymentMethod.every((item) =>
+      item !== null
+      && typeof item === "object"
+      && typeof (item as Record<string, unknown>).paymentMethod === "string"
+      && typeof (item as Record<string, unknown>).amount === "number"
+      && Number.isFinite((item as Record<string, number>).amount),
+    )
+    && Array.isArray(candidate.rows)
+    && candidate.rows.every(isReportRow);
+}
+
 interface BackupHistory {
   id: string;
   action: "export" | "restore";
@@ -231,12 +263,6 @@ interface ScheduledBackupFile {
   cadence: "daily" | "weekly" | "monthly" | "yearly";
   size: number;
   createdAt: string;
-}
-
-interface ScheduledBackupFilesResult {
-  backups: ScheduledBackupFile[];
-  available: boolean;
-  message: string | null;
 }
 
 interface ScheduledBackupStatus {
@@ -276,22 +302,19 @@ interface OperationalResetPreview {
 
 const BACKUP_SUMMARY_GROUPS = [
   {
-    label: "Customer profiles & tags",
-    tables: ["customer_accounts", "customer_records", "customer_tags", "customer_tag_assignments"],
+    label: "Customer records & tags",
+    tables: ["customer_records", "customer_tags", "customer_tag_assignments"],
   },
   {
-    label: "Queue & notifications",
-    tables: ["queue_entries", "queue_entry_services", "queue_parties", "customer_service_seats", "queue_sms_outbox"],
+    label: "Promotions",
+    tables: ["promotions"],
   },
   {
-    label: "Staff & salon setup",
-    tables: ["profiles", "staff_availability", "staff_rebalance_requests", "stations", "device_heartbeats", "system_settings"],
-  },
-  {
-    label: "Services, sales & reports",
-    tables: ["services", "service_packages", "service_package_items", "customer_package_balances", "promotions", "promotion_redemptions", "pos_transactions", "pos_transaction_items", "pos_transaction_adjustments", "service_history", "forecast_events", "forecast_logs", "mlr_models", "audit_logs", "admin_backup_log"],
+    label: "POS transactions",
+    tables: ["pos_transactions", "pos_transaction_items"],
   },
 ] as const;
+const RESTORABLE_BACKUP_TABLES = BACKUP_SUMMARY_GROUPS.flatMap(({ tables }) => tables);
 
 interface AuditLog {
   id: string;
@@ -369,6 +392,13 @@ function localDateTime(value: string) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+function formatBackupTime(value: string) {
+  const [hourValue, minute] = value.split(":");
+  const hour = Number(hourValue);
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !minute) return value;
+  return `${hour % 12 || 12}:${minute} ${hour < 12 ? "AM" : "PM"}`;
+}
+
 function formatAuditValue(value: unknown) {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "string") return value;
@@ -389,13 +419,17 @@ function downloadJson(filename: string, data: unknown) {
 export function AdminBusinessModules({
   module,
   showPaymentHistory = false,
+  initialPromotionSection = "offers",
+  embedded = false,
 }: {
   module: ModuleKey;
   showPaymentHistory?: boolean;
+  initialPromotionSection?: "offers" | "packages";
+  embedded?: boolean;
 }) {
   const { confirm, notify } = useFeedback();
   const { currentUser } = useAuth();
-  const isReceptionist = currentUser?.accountRole === "staff" && currentUser.staffRole === "receptionist";
+  const isReceptionist = currentUser?.accountRole === "staff" && hasStaffRole(currentUser.staffRole, "receptionist");
   const canReviewPosAdjustments = currentUser?.accountRole === "admin";
   const [isLoading, setIsLoading] = useState(module !== "reports");
   const [isSaving, setIsSaving] = useState(false);
@@ -412,7 +446,7 @@ export function AdminBusinessModules({
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [packages, setPackages] = useState<ServicePackage[]>([]);
   const [packageServices, setPackageServices] = useState<PackageService[]>([]);
-  const [promotionSection, setPromotionSection] = useState<"offers" | "packages">("offers");
+  const [promotionSection] = useState<"offers" | "packages">(initialPromotionSection);
   const [promotionStatusFilter, setPromotionStatusFilter] = useState<"all" | "live" | "scheduled" | "inactive" | "ended">("all");
   const [packageStatusFilter, setPackageStatusFilter] = useState<"all" | "active" | "inactive">("all");
   const [showPromotionForm, setShowPromotionForm] = useState(false);
@@ -437,6 +471,7 @@ export function AdminBusinessModules({
   const [posAdminPassword, setPosAdminPassword] = useState("");
   const [openPosMenuId, setOpenPosMenuId] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [isImportingSurvey, setIsImportingSurvey] = useState(false);
   const [auditSearch, setAuditSearch] = useState("");
   const [auditFrom, setAuditFrom] = useState("");
   const [auditTo, setAuditTo] = useState("");
@@ -452,7 +487,6 @@ export function AdminBusinessModules({
   const [reportFileType, setReportFileType] = useState<ReportFileType>("pdf");
   const [reportFrom, setReportFrom] = useState(() => localDate(new Date(Date.now() - 29 * 86400000)));
   const [reportTo, setReportTo] = useState(() => localDate(new Date()));
-  const [reportPage, setReportPage] = useState(1);
   const [backupHistory, setBackupHistory] = useState<BackupHistory[]>([]);
   const [backupPage, setBackupPage] = useState(1);
   const [backupFiles, setBackupFiles] = useState<ScheduledBackupFile[]>([]);
@@ -460,6 +494,8 @@ export function AdminBusinessModules({
   const [backupFilesMessage, setBackupFilesMessage] = useState<string | null>(null);
   const [backupSummaryCounts, setBackupSummaryCounts] = useState<Record<string, number> | null>(null);
   const [backupSchedule, setBackupSchedule] = useState<ScheduledBackupStatus | null>(null);
+  const [backupPassword, setBackupPassword] = useState("");
+  const [backupPasswordError, setBackupPasswordError] = useState<string | null>(null);
   const [savingBackupFile, setSavingBackupFile] = useState<string | null>(null);
   const [backupMode, setBackupMode] = useState<"download" | "restore">("download");
   const [backupFile, setBackupFile] = useState<File | null>(null);
@@ -487,9 +523,15 @@ export function AdminBusinessModules({
           apiRequest<{ services: PackageService[] }>("/api/catalog/services"),
         ]);
         setErrorMessage(null);
-        setPromotions(promotionResult.promotions);
-        setPackages(packageResult.packages);
-        setPackageServices(serviceResult.services);
+        setPromotions((promotionResult.promotions ?? []).map((promotion) => ({
+          ...promotion,
+          eligible_service_ids: promotion.eligible_service_ids ?? [],
+        })));
+        setPackages((packageResult.packages ?? []).map((packageItem) => ({
+          ...packageItem,
+          service_package_items: packageItem.service_package_items ?? [],
+        })));
+        setPackageServices(serviceResult.services ?? []);
       } else if (module === "pos-transactions") {
         const transactionParams = new URLSearchParams();
         if (showPaymentHistory && transactionFrom) transactionParams.set("from", new Date(`${transactionFrom}T00:00:00`).toISOString());
@@ -504,15 +546,17 @@ export function AdminBusinessModules({
         ]);
         setErrorMessage(null);
         setCandidates(candidateResult.candidates);
-        setTransactions(transactionResult.transactions);
+        setTransactions((transactionResult.transactions ?? []).map((transaction) => ({
+          ...transaction,
+          adjustments: Array.isArray(transaction.adjustments) ? transaction.adjustments : [],
+        })));
         setTransactionAdjustmentsUnavailable(transactionResult.adjustmentsUnavailable ?? false);
         setPromotions(promotionResult.promotions);
       } else if (module === "backup-restore") {
-        const [result, scheduleResult, filesResult, resetPreview] = await Promise.all([
+        const [result, scheduleResult, filesResult] = await Promise.all([
           apiRequest<{ history: BackupHistory[] }>("/api/admin/workspace/backup/history"),
-          apiRequest<{ schedule: ScheduledBackupStatus }>("/api/admin/workspace/backup/schedule-status"),
-          apiRequest<ScheduledBackupFilesResult>("/api/admin/workspace/backup/files"),
-          apiRequest<OperationalResetPreview>("/api/admin/workspace/operational-reset/preview"),
+          apiRequest<{ schedule: ScheduledBackupStatus }>("/api/admin/workspace/backup/status"),
+          apiRequest<{ backups: ScheduledBackupFile[]; available: boolean; message: string | null }>("/api/admin/workspace/backup/files"),
         ]);
         setErrorMessage(null);
         setBackupHistory(result.history);
@@ -521,18 +565,51 @@ export function AdminBusinessModules({
         setBackupFilesAvailable(filesResult.available);
         setBackupFilesMessage(filesResult.message);
         setBackupSummaryCounts(result.history.find((item) => item.action === "export")?.record_counts ?? null);
-        setOperationalResetPreview(resetPreview);
+        setOperationalResetPreview(null);
       } else if (module === "audit-logs") {
         const auditResult = await apiRequest<{ logs: AuditLog[] }>("/api/admin/workspace/audit-logs");
+        if (!Array.isArray(auditResult.logs)) {
+          throw new Error("The audit log response was invalid. Refresh and try again.");
+        }
         setErrorMessage(null);
         setAuditLogs(auditResult.logs);
       }
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : `Unable to load ${moduleTitles[module].toLowerCase()}.`);
+      notify("error", error instanceof Error ? error.message : `Unable to load ${moduleTitles[module].toLowerCase()}.`);
     } finally {
       setIsLoading(false);
     }
-  }, [customerSearch, module, showPaymentHistory, transactionFrom, transactionTo]);
+  }, [customerSearch, module, notify, showPaymentHistory, transactionFrom, transactionTo]);
+
+  async function importSurveySummary(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    if (!/\.(csv|tsv|txt)$/i.test(file.name)) {
+      notify("error", "Export the survey worksheet as CSV or TSV before importing it.");
+      return;
+    }
+    if (file.size > 1_000_000) {
+      notify("error", "Survey export must be 1 MB or smaller.");
+      return;
+    }
+
+    setIsImportingSurvey(true);
+    try {
+      const contents = await file.text();
+      const result = await apiRequest<{ surveySummary: { responses: number; pairedWaitResponses: number } }>(
+        "/api/admin/workspace/audit-logs/survey-summary",
+        { method: "POST", body: JSON.stringify({ contents }) },
+      );
+      await loadModule(false);
+      notify("success", `Imported anonymous survey summary for ${result.surveySummary.responses} responses.`);
+    } catch (error) {
+      notify("error", error instanceof Error ? error.message : "Unable to import the survey summary.");
+    } finally {
+      setIsImportingSurvey(false);
+    }
+  }
 
   useEffect(() => {
     // The effect calls the async loader without its synchronous loading-state update.
@@ -564,13 +641,11 @@ export function AdminBusinessModules({
       return (!auditFrom || logDate >= auditFrom)
         && (!auditTo || logDate <= auditTo)
         && (auditRole === "all" || log.actor_role === auditRole)
-        && (auditStatus === "all" || log.status.toLowerCase() === auditStatus)
+        && (auditStatus === "all" || (log.status ?? "success").toLowerCase() === auditStatus)
         && (!query || searchableText.includes(query));
     });
   }, [auditFrom, auditLogs, auditRole, auditSearch, auditStatus, auditTo]);
-  const paginatedAuditLogs = paginateItems(filteredAuditLogs, auditPage);
-  const reportRows = report?.rows ?? [];
-  const paginatedReportRows = paginateItems(reportRows, reportPage);
+  const paginatedAuditLogs = paginateItems(filteredAuditLogs, auditPage, 5);
   const paginatedBackupHistory = paginateItems(backupHistory, backupPage, 3);
 
   function getBackupSummaryDetails(recordCounts?: Record<string, number>) {
@@ -632,7 +707,7 @@ export function AdminBusinessModules({
       setNewCustomerContact("");
       setNewCustomerIsVip(false);
       setShowCustomerForm(false);
-    }, "Customer account added.");
+    }, "Customer record added.");
   }
 
   async function savePromotion(event: FormEvent<HTMLFormElement>) {
@@ -643,6 +718,7 @@ export function AdminBusinessModules({
         method: isEditing ? "PATCH" : "POST",
         body: JSON.stringify({
           ...promotionForm,
+          promoCode: promotionForm.promoCode.trim().toUpperCase(),
           discountValue: Number(promotionForm.discountValue),
           startsAt: new Date(promotionForm.startsAt).toISOString(),
           endsAt: new Date(promotionForm.endsAt).toISOString(),
@@ -660,24 +736,39 @@ export function AdminBusinessModules({
   }
 
   function editPromotion(promotion: Promotion) {
+    const eligibleServiceIds = promotion.eligible_service_ids ?? [];
     setShowPromotionForm(true);
     setEditingPromotionId(promotion.id);
     setPromotionForm({
       title: promotion.title,
+      promoCode: promotion.promo_code ?? "",
       description: promotion.description ?? "",
       discountType: promotion.discount_type,
       discountValue: String(promotion.discount_value),
       startsAt: localDateTime(promotion.starts_at),
       endsAt: localDateTime(promotion.ends_at),
       imageDataUrl: promotion.image_data_url,
-      limitToServices: promotion.eligible_service_ids.length > 0,
-      serviceIds: promotion.eligible_service_ids,
+      limitToServices: eligibleServiceIds.length > 0,
+      serviceIds: eligibleServiceIds,
       minimumSpend: promotion.minimum_spend === null ? "" : String(promotion.minimum_spend),
       maximumDiscount: promotion.maximum_discount === null ? "" : String(promotion.maximum_discount),
       usageLimit: promotion.usage_limit === null ? "" : String(promotion.usage_limit),
       onePerCustomer: promotion.one_per_customer,
       excludePackages: promotion.exclude_packages,
     });
+  }
+
+  async function deletePromotion(promotion: Promotion) {
+    if (!await confirm({
+      title: "Delete promotion",
+      message: `Delete ${promotion.title}? Customers will no longer be able to use this promo code.`,
+      confirmLabel: "Delete promotion",
+      destructive: true,
+    })) return;
+
+    await runAction(async () => {
+      await apiRequest(`/api/admin/workspace/promotions/${promotion.id}`, { method: "DELETE" });
+    }, "Promotion deleted.");
   }
 
   async function savePackage(event: FormEvent<HTMLFormElement>) {
@@ -822,22 +913,28 @@ export function AdminBusinessModules({
     setIsLoading(true);
     setErrorMessage(null);
     try {
-      const result = await apiRequest<{ report: Report }>(
+      const result = await apiRequest<{ report?: unknown }>(
         `/api/admin/workspace/reports?type=${reportType}&from=${encodeURIComponent(new Date(`${reportFrom}T00:00:00`).toISOString())}&to=${encodeURIComponent(new Date(`${reportTo}T23:59:59.999`).toISOString())}`
       );
+      if (!isReport(result.report)) {
+        throw new Error("The reports service returned incomplete data. Refresh and try again.");
+      }
       setReport(result.report);
-      setReportPage(1);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to load the report.");
+      notify("error", error instanceof Error ? error.message : "Unable to load the report.");
     } finally {
       setIsLoading(false);
     }
   }
 
   async function exportBackup() {
-    setShowBackupConfirmation(false);
+    if (!backupPassword) {
+      setBackupPasswordError("Enter your administrator password to continue.");
+      return;
+    }
     setIsSaving(true);
     setErrorMessage(null);
+    setBackupPasswordError(null);
     setDownloadState({
       status: "running",
       message: "Creating full operational backup…",
@@ -857,6 +954,7 @@ export function AdminBusinessModules({
             details: getBackupSummaryDetails(recordCounts ?? backupSummaryCounts ?? undefined),
           });
         },
+        { method: "POST", body: JSON.stringify({ password: backupPassword }) },
       );
       const recordCounts = result.backup.recordCounts ?? {};
       setBackupSummaryCounts(recordCounts);
@@ -867,15 +965,27 @@ export function AdminBusinessModules({
         progressPercent: 100,
         details,
       });
-      downloadJson(`lynq-admin-backup-${localDate(new Date())}.json`, result.backup);
+      downloadJson(`lyn-co-admin-backup-${localDate(new Date())}.json`, result.backup);
       setDownloadState({
         status: "success",
         message: "Backup file prepared and handed to your browser. Check Downloads or your browser’s selected save location.",
         progressPercent: 100,
         details,
       });
+      setShowBackupConfirmation(false);
+      setBackupPassword("");
       await loadModule();
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setBackupPassword("");
+        setBackupPasswordError(error.message);
+        setDownloadState({
+          status: "error",
+          message: error.message,
+        });
+        return;
+      }
+      setBackupPassword("");
       setDownloadState({
         status: "error",
         message: error instanceof Error ? error.message : "Unable to export backup.",
@@ -900,7 +1010,7 @@ export function AdminBusinessModules({
       setOperationalResetConfirmation("");
       await loadModule();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to clear operational data.");
+      notify("error", error instanceof Error ? error.message : "Unable to clear operational data.");
     } finally {
       setIsSaving(false);
     }
@@ -917,7 +1027,7 @@ export function AdminBusinessModules({
       );
       setSuccessMessage(`${file.fileName} was sent to your browser’s download location.`);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to download the scheduled backup.");
+      notify("error", error instanceof Error ? error.message : "Unable to download the scheduled backup.");
     } finally {
       setSavingBackupFile(null);
     }
@@ -926,8 +1036,8 @@ export function AdminBusinessModules({
   async function restoreBackup() {
     const file = backupFile;
     if (!file) return;
-    if (file.size > 200 * 1024 * 1024) {
-      setErrorMessage("Backup file must be smaller than 200 MB.");
+    if (file.size > 19_000_000) {
+      setErrorMessage("Backup file must be smaller than 19 MB.");
       return;
     }
 
@@ -945,7 +1055,12 @@ export function AdminBusinessModules({
       setBackupRestorePreview(null);
       await loadModule();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to restore backup.");
+      const message = error instanceof Error ? error.message : "Unable to restore backup.";
+      if (error instanceof SyntaxError || (error instanceof ApiError && error.status === 400)) {
+        setErrorMessage(message);
+      } else {
+        notify("error", message);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -959,8 +1074,8 @@ export function AdminBusinessModules({
     setErrorMessage(null);
     setSuccessMessage(null);
     if (!file) return;
-    if (file.size > 200 * 1024 * 1024) {
-      setErrorMessage("Backup file must be smaller than 200 MB.");
+    if (file.size > 19_000_000) {
+      setErrorMessage("Backup file must be smaller than 19 MB.");
       return;
     }
 
@@ -968,18 +1083,16 @@ export function AdminBusinessModules({
       const parsedValue: unknown = JSON.parse(await file.text());
       if (readId !== backupFileReadId.current) return;
       if (typeof parsedValue !== "object" || parsedValue === null || Array.isArray(parsedValue)) {
-        throw new Error("The selected file is not a valid LynQ backup.");
+        throw new Error("The selected file is not a valid Lyn & Co backup.");
       }
       const backup = parsedValue as Record<string, unknown>;
-      if (backup.format !== "lynq-admin-backup-v2") {
-        throw new Error("The selected file is not a supported LynQ backup.");
+      if (backup.format !== "lynq-admin-backup-v1") {
+        throw new Error("Choose a manual Lyn & Co backup created by this screen. Scheduled snapshots use a different format and cannot be restored here.");
       }
       const rawCounts = typeof backup.recordCounts === "object" && backup.recordCounts !== null && !Array.isArray(backup.recordCounts)
         ? backup.recordCounts as Record<string, unknown>
         : {};
-      const missingTables = BACKUP_SUMMARY_GROUPS.flatMap(({ tables }) =>
-        tables.filter((table) => !Array.isArray(backup[table]))
-      );
+      const missingTables = RESTORABLE_BACKUP_TABLES.filter((table) => !Array.isArray(backup[table]));
       if (missingTables.length > 0) {
         throw new Error("This backup is incomplete. It must contain every operational data table.");
       }
@@ -1004,48 +1117,6 @@ export function AdminBusinessModules({
       console.error("Backup file preview failed:", error);
       setErrorMessage(error instanceof Error ? error.message : "Unable to read the selected backup file.");
     }
-  }
-
-  async function exportAuditLogs() {
-    if (!await confirm({
-      title: "Export audit logs",
-      message: `Download ${filteredAuditLogs.length} filtered audit log records as a CSV file?`,
-      confirmLabel: "Download CSV",
-    })) return;
-    setDownloadState({ status: "running", message: "Preparing audit log export…" });
-    const rows = [
-      ["Log no.", "Date & time", "Name", "Role", "Action", "Before", "After", "Status"],
-      ...filteredAuditLogs.map((log, index) => {
-        const metadata = log.metadata ?? {};
-        const before = metadata.before ?? metadata.previous ?? "—";
-        const after = metadata.after ?? Object.fromEntries(
-          Object.entries(metadata).filter(([key]) => !["summary", "before", "previous", "status"].includes(key))
-        );
-        return [
-          String(index + 1),
-          new Date(log.created_at).toLocaleString(),
-          log.actor_name,
-          log.actor_role,
-          log.summary,
-          formatAuditValue(before),
-          formatAuditValue(after),
-          log.status,
-        ];
-      }),
-    ];
-    const csv = rows.map((row) => row.map((value) => `"${value.replaceAll('"', '""')}"`).join(",")).join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `lynq-audit-logs-${localDate(new Date())}.csv`;
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-    setDownloadState({
-      status: "success",
-      message: "Audit log file prepared and sent to your browser. Check your browser downloads for transfer progress.",
-      progressPercent: 100,
-    });
   }
 
   async function exportReport() {
@@ -1082,7 +1153,7 @@ export function AdminBusinessModules({
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;");
-    const baseFilename = `lynq-${report.reportType}-report-${reportFrom}-to-${reportTo}`;
+    const baseFilename = `lyn-co-${report.reportType}-report-${reportFrom}-to-${reportTo}`;
     let content: BlobPart;
     let mimeType: string;
     let extension: string;
@@ -1103,7 +1174,7 @@ export function AdminBusinessModules({
       if (reportFileType === "pdf") {
         const printWindow = window.open("", "_blank");
         if (!printWindow) {
-          setErrorMessage("Allow pop-ups to open the print dialog and save this report as a PDF.");
+          notify("error", "Allow pop-ups to open the print dialog and save this report as a PDF.");
           setDownloadState({ status: "error", message: "Allow pop-ups to open the print dialog and save this report as a PDF." });
           return;
         }
@@ -1161,20 +1232,39 @@ export function AdminBusinessModules({
 
   const isBackupModule = module === "backup-restore";
   const isCustomerTagging = module === "customer-tagging";
+  const isAuditLogs = module === "audit-logs";
+  const isModuleDialogOpen = showCustomerForm
+    || showPromotionForm
+    || showPackageForm
+    || showCheckoutForm
+    || posPasswordAction !== null
+    || showBackupConfirmation
+    || showRestoreConfirmation
+    || showOperationalResetConfirmation;
   return (
-    <main className={`pastel-pink-gradient-page text-ink ${
-      isBackupModule
+    <main className={`admin-business-module-page pastel-pink-gradient-page text-ink ${
+      embedded
+        ? "min-w-0"
+        : isBackupModule
         ? "h-full min-h-0 overflow-hidden px-3 pb-3 pt-3 sm:px-4 sm:pb-4 sm:pt-4"
         : isCustomerTagging
           ? "flex h-full min-h-0 flex-col overflow-hidden px-3 pb-10 pt-2 sm:px-4 sm:pb-10 sm:pt-3"
         : "h-full min-h-0 overflow-hidden p-3 sm:p-5"
     }`}>
-      <div className={`mx-auto h-full min-h-0 max-w-6xl ${
-        isBackupModule
+      <div className={`admin-scroll-content mx-auto ${
+        embedded
+          ? "w-full"
+          : "h-full min-h-0 max-w-6xl"
+      } ${
+        embedded
+          ? ""
+          : isBackupModule
           ? "flex w-full flex-col overflow-y-auto"
           : isCustomerTagging
             ? "flex w-full flex-col overflow-hidden"
-            : "overflow-y-auto pb-10"
+            : isAuditLogs
+              ? "overflow-hidden"
+              : "overflow-y-auto pb-10"
       }`}>
         {errorMessage && <p role="alert" className={`rounded-lg border border-clay/20 bg-clay-light text-clay ${isBackupModule ? "mt-1 px-3 py-1.5 text-xs" : "mt-4 px-4 py-3 text-sm"}`}>{errorMessage}</p>}
         {successMessage && <p role="status" className={`rounded-lg border border-success/20 bg-success-soft text-success ${isBackupModule ? "mt-1 px-3 py-1.5 text-xs" : "mt-4 px-4 py-3 text-sm"}`}>{successMessage}</p>}
@@ -1194,23 +1284,34 @@ export function AdminBusinessModules({
         {module === "customer-tagging" && (
           <div className="mt-2 grid min-h-0 flex-1 gap-3">
             <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-mist bg-white p-3 sm:p-4">
-              <div className="mb-2 flex shrink-0 flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => setShowCustomerForm(true)} className="dashboard-primary-action min-h-10 rounded-lg px-4 text-sm font-semibold">Add customer</button>
+              <div className="admin-toolbar mb-2 flex shrink-0 flex-col gap-2 sm:flex-row">
                 <input value={customerSearch} onChange={(event) => { setCustomerSearch(event.target.value); setCustomerPage(1); }} placeholder="Search by customer or phone" aria-label="Search customers" className="dashboard-filter-control min-w-0 flex-1 outline-none focus:border-sage" />
                 <button type="button" onClick={() => void loadModule()} className="min-h-11 rounded-lg border border-mist px-4 text-sm font-semibold text-sage-deep hover:bg-sage-light">Refresh</button>
               </div>
-              {isLoading ? <p className="py-8 text-sm text-ink/50">Loading customers…</p> : filteredCustomers.length === 0 ? (
-                <p className="py-8 text-center text-sm text-ink/50">No customers found. Add an account above or wait for a customer to join the queue.</p>
+              {isLoading ? <DashboardSkeletonGrid count={3} variant="queue" label="Loading customers" className="py-3" /> : filteredCustomers.length === 0 ? (
+                <p className="py-8 text-center text-sm text-ink/50">No customers found. Add a customer record or wait for a customer to join the queue.</p>
               ) : (
-                <ul className="mt-2 min-h-0 flex-1 divide-y divide-mist">
-                  {paginatedCustomers.items.map((customer) => {
+                <ul className="admin-scroll-content mt-2 min-h-0 flex-1 divide-y divide-mist overflow-y-auto">
+                  {paginatedCustomers.items.map((customer, index) => {
                     return (
-                      <li key={customer.id} className="py-2">
+                      <li key={customer.id} className={`px-3 py-2 ${index % 2 === 0 ? "bg-white" : "bg-gray-50"}`}>
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
                             <p className="font-semibold">{customer.display_name}</p>
                             <p className="text-xs text-ink/50">{customer.contact_number}</p>
                             <div className="mt-1 flex flex-wrap gap-1">
+                              <span
+                                title={customer.has_account
+                                  ? "A customer login is linked to this mobile number."
+                                  : "No customer login is linked to this mobile number."}
+                                className={`rounded-full px-2 py-1 text-[10px] font-semibold ${
+                                  customer.has_account
+                                    ? "bg-success-soft text-success"
+                                    : "bg-porcelain text-ink/55"
+                                }`}
+                              >
+                                {customer.has_account ? "Active account" : "No account"}
+                              </span>
                               {customer.is_vip && <span className="rounded-full bg-gold-light px-2 py-1 text-[10px] font-semibold text-ink/75">VIP</span>}
                             </div>
                           </div>
@@ -1274,10 +1375,6 @@ export function AdminBusinessModules({
 
         {module === "promotions-events" && (
           <div className="mt-5">
-            <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="Promotions and packages">
-              <button type="button" role="tab" aria-selected={promotionSection === "offers"} onClick={() => setPromotionSection("offers")} className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${promotionSection === "offers" ? "bg-sage-deep text-white" : "border border-mist bg-white text-ink/65"}`}>Promotions &amp; sales</button>
-              <button type="button" role="tab" aria-selected={promotionSection === "packages"} onClick={() => setPromotionSection("packages")} className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${promotionSection === "packages" ? "bg-sage-deep text-white" : "border border-mist bg-white text-ink/65"}`}>Service packages</button>
-            </div>
             {promotionSection === "offers" ? (
               <div>
                 <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -1285,13 +1382,8 @@ export function AdminBusinessModules({
                     <h3 className="font-display text-xl font-semibold text-ink">Promotions &amp; sales</h3>
                     <p className="mt-1 text-sm text-ink/50">Manage offers shown to customers and applied during checkout.</p>
                   </div>
-                  <button type="button" onClick={() => {
-                    setEditingPromotionId(null);
-                    setPromotionForm(emptyPromotionForm());
-                    setShowPromotionForm(true);
-                  }} className="min-h-10 rounded-lg bg-ink px-4 text-sm font-semibold text-white hover:bg-ink/85">+ New promotion</button>
                 </div>
-                <div className="mb-4 flex flex-wrap gap-2" aria-label="Filter promotions">
+                <div className="admin-toolbar mb-4 flex flex-wrap gap-2" aria-label="Filter promotions">
                   {(["all", "live", "scheduled", "inactive", "ended"] as const).map((status) => (
                     <button key={status} type="button" onClick={() => setPromotionStatusFilter(status)} className={`min-h-9 rounded-full px-3 text-xs font-semibold capitalize ${promotionStatusFilter === status ? "bg-ink text-white" : "border border-mist bg-white text-ink/60 hover:border-sage"}`}>
                       {status === "all" ? `All ${promotions.length}` : `${status} ${promotions.filter((promotion) => promotionStatus(promotion) === status).length}`}
@@ -1300,59 +1392,71 @@ export function AdminBusinessModules({
                 </div>
                 <div>
                   <section>
-                    {isLoading ? <p className="py-8 text-sm text-ink/50">Loading promotions…</p> : (
-                      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                        {promotions.filter((promotion) => promotionStatusFilter === "all" || promotionStatus(promotion) === promotionStatusFilter).map((promotion) => {
-                          const status = promotionStatus(promotion);
-                          return (
-                            <article key={promotion.id} className="overflow-hidden rounded-xl border border-mist bg-white shadow-sm transition-shadow hover:shadow-md">
-                              <div className={`relative flex aspect-[3/1] items-center justify-between gap-2 px-4 ${status === "live" ? "bg-sage-light" : status === "scheduled" ? "bg-info-soft" : "bg-porcelain"}`}>
-                                {promotion.image_data_url && <img src={promotion.image_data_url} alt="" className="absolute inset-0 h-full w-full object-cover" />}
-                                <p className={`relative z-10 rounded-md bg-white/90 px-2 py-1 font-display text-xl font-semibold text-ink ${promotion.image_data_url ? "shadow-sm" : ""}`}>{promotion.discount_type === "percent" ? `${promotion.discount_value}%` : `₱${Number(promotion.discount_value).toFixed(0)}`} <span className="font-sans text-[9px] uppercase tracking-wider">off</span></p>
-                                <StatusBadge status={status} className="relative z-10">{status}</StatusBadge>
-                              </div>
-                              <div className="space-y-2 p-3">
-                                <div>
-                                  <h4 className="font-semibold text-ink">{promotion.title}</h4>
-                                  <p className="mt-1 line-clamp-2 min-h-8 text-xs text-ink/55">{promotion.description || "No description added."}</p>
-                                </div>
-                                <p className="text-[10px] text-ink/45">◷ {new Date(promotion.starts_at).toLocaleString()} – {new Date(promotion.ends_at).toLocaleString()}</p>
-                                {(promotion.eligible_service_ids.length > 0 || promotion.minimum_spend !== null || promotion.maximum_discount !== null || promotion.usage_limit !== null || promotion.one_per_customer || promotion.exclude_packages) && (
-                                  <p className="text-[10px] text-ink/50">
-                                    {[
-                                      promotion.eligible_service_ids.length > 0 ? "Selected services only" : null,
-                                      promotion.minimum_spend !== null ? `Min. ₱${Number(promotion.minimum_spend).toFixed(2)}` : null,
-                                      promotion.maximum_discount !== null ? `Max. ₱${Number(promotion.maximum_discount).toFixed(2)} off` : null,
-                                      promotion.usage_limit !== null ? `${promotion.redemption_count}/${promotion.usage_limit} uses` : null,
-                                      promotion.one_per_customer ? "One per customer" : null,
-                                      promotion.exclude_packages ? "No packages" : null,
-                                    ].filter((rule): rule is string => Boolean(rule)).join(" · ")}
-                                  </p>
-                                )}
-                                <div className="flex items-center justify-between border-t border-mist pt-2">
-                                  <label className="flex min-h-9 items-center gap-2 text-[11px] font-medium text-ink/60">
-                                    <input type="checkbox" checked={promotion.is_active} disabled={isSaving} onChange={() => void runAction(async () => {
-                                      await apiRequest(`/api/admin/workspace/promotions/${promotion.id}`, { method: "PATCH", body: JSON.stringify({ isActive: !promotion.is_active }) });
-                                    }, promotion.is_active ? "Promotion deactivated." : "Promotion activated.")} />
-                                    {promotion.is_active ? "Active" : "Inactive"}
-                                  </label>
-                                  <button type="button" disabled={isSaving} onClick={() => editPromotion(promotion)} className="ui-action-edit min-h-9 rounded-lg border border-mist px-3 text-xs font-semibold">Edit</button>
-                                </div>
-                              </div>
-                            </article>
-                          );
-                        })}
-                        <button type="button" onClick={() => {
-                          setEditingPromotionId(null);
-                          setPromotionForm(emptyPromotionForm());
-                          setShowPromotionForm(true);
-                        }} className="flex min-h-56 flex-col items-center justify-center rounded-xl border border-dashed border-mist bg-white p-5 text-center text-ink/60 transition-colors hover:border-sage hover:bg-sage-light/40">
-                          <span className="mb-2 flex h-9 w-9 items-center justify-center rounded-full border border-mist text-xl">+</span>
-                          <span className="text-sm font-semibold">Create promotion</span>
-                          <span className="mt-1 text-xs">Name an offer, set a discount and dates.</span>
-                        </button>
-                        {promotions.length === 0 && <p className="col-span-full py-6 text-center text-sm text-ink/50">No promotions created yet. Create one to feature it on the customer banner.</p>}
-                        {promotions.length > 0 && promotions.filter((promotion) => promotionStatusFilter === "all" || promotionStatus(promotion) === promotionStatusFilter).length === 0 && <p className="col-span-full py-8 text-center text-sm text-ink/50">No promotions match this status.</p>}
+                    {isLoading ? <DashboardSkeletonGrid count={2} variant="panel" label="Loading promotions" className="grid-cols-1 py-3" /> : promotions.length === 0 ? (
+                      <p className="rounded-xl border border-dashed border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-8 text-center text-sm text-ink/55">
+                        No promotions yet. Create one to make a promo code available to customers.
+                      </p>
+                    ) : promotions.filter((promotion) => promotionStatusFilter === "all" || promotionStatus(promotion) === promotionStatusFilter).length === 0 ? (
+                      <p className="rounded-xl border border-mist bg-white px-4 py-8 text-center text-sm text-ink/55">No promotions match this status.</p>
+                    ) : (
+                      <div className="overflow-x-auto rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-sm">
+                        <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+                          <thead className="bg-[var(--app-accent-soft)] text-[10px] uppercase tracking-wide text-[var(--app-accent)]">
+                            <tr>
+                              <th className="px-4 py-3 font-semibold">Offer</th>
+                              <th className="px-4 py-3 font-semibold">Code</th>
+                              <th className="px-4 py-3 font-semibold">Discount</th>
+                              <th className="px-4 py-3 font-semibold">Dates</th>
+                              <th className="px-4 py-3 font-semibold">Status</th>
+                              <th className="px-4 py-3 font-semibold">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--app-border)]">
+                            {promotions.filter((promotion) => promotionStatusFilter === "all" || promotionStatus(promotion) === promotionStatusFilter).map((promotion) => {
+                              const status = promotionStatus(promotion);
+                              return (
+                                <tr key={promotion.id} className="align-middle hover:bg-[var(--app-accent-soft)]">
+                                  <td className="max-w-56 px-4 py-3">
+                                    <p className="font-semibold text-ink">{promotion.title}</p>
+                                    {promotion.description && <p className="mt-1 truncate text-[10px] text-ink/50">{promotion.description}</p>}
+                                  </td>
+                                  <td className="px-4 py-3 font-mono font-semibold tracking-wide text-[var(--app-accent)]">{promotion.promo_code || "—"}</td>
+                                  <td className="whitespace-nowrap px-4 py-3 font-semibold text-ink">
+                                    {promotion.discount_type === "percent" ? `${promotion.discount_value}%` : `₱${Number(promotion.discount_value).toFixed(2)}`}
+                                  </td>
+                                  <td className="whitespace-nowrap px-4 py-3 text-[10px] leading-5 text-ink/60">
+                                    <span className="block">From {new Date(promotion.starts_at).toLocaleDateString()}</span>
+                                    <span className="block">To {new Date(promotion.ends_at).toLocaleDateString()}</span>
+                                  </td>
+                                  <td className="px-4 py-3">
+                                    <StatusBadge status={status} className="capitalize">{status}</StatusBadge>
+                                  </td>
+                                  <td className="px-4 py-3">
+                                    <div className="flex items-center gap-2">
+                                      <label className="flex items-center gap-1.5 whitespace-nowrap text-[10px] font-medium text-ink/60">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`${promotion.is_active ? "Deactivate" : "Activate"} ${promotion.title}`}
+                                          checked={promotion.is_active}
+                                          disabled={isSaving}
+                                          onChange={() => void runAction(async () => {
+                                            await apiRequest(`/api/admin/workspace/promotions/${promotion.id}`, {
+                                              method: "PATCH",
+                                              body: JSON.stringify({ isActive: !promotion.is_active }),
+                                            });
+                                          }, promotion.is_active ? "Promotion deactivated." : "Promotion activated.")}
+                                        />
+                                        Active
+                                      </label>
+                                      <button type="button" disabled={isSaving} onClick={() => editPromotion(promotion)} className="ui-action-edit min-h-8 rounded-md border border-mist px-2.5 text-[10px] font-semibold">Edit</button>
+                                      <button type="button" disabled={isSaving} onClick={() => void deletePromotion(promotion)} className="ui-action-danger min-h-8 rounded-md border border-[var(--app-border)] px-2.5 text-[10px] font-semibold">Delete</button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       </div>
                     )}
                   </section>
@@ -1365,6 +1469,10 @@ export function AdminBusinessModules({
                         </div>
                         <label className="block text-xs font-semibold text-ink/65">Promotion name
                           <input required maxLength={100} value={promotionForm.title} onChange={(event) => setPromotionForm((current) => ({ ...current, title: event.target.value }))} placeholder="e.g. Weekend Hair Spa" className="dashboard-filter-control mt-1 w-full text-ink" />
+                        </label>
+                        <label className="block text-xs font-semibold text-ink/65">Promo code
+                          <input required maxLength={40} pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,39}" value={promotionForm.promoCode} onChange={(event) => setPromotionForm((current) => ({ ...current, promoCode: event.target.value.toUpperCase() }))} placeholder="e.g. OPENING5" className="dashboard-filter-control mt-1 w-full font-mono uppercase tracking-wide text-ink" />
+                          <span className="mt-1 block text-[10px] font-normal text-ink/45">Use 2–40 letters, numbers, dashes, or underscores.</span>
                         </label>
                         <label className="block text-xs font-semibold text-ink/65">Description (optional)
                           <textarea value={promotionForm.description} onChange={(event) => setPromotionForm((current) => ({ ...current, description: event.target.value }))} maxLength={500} placeholder="Describe this offer" className="mt-1 min-h-20 w-full rounded-lg border border-mist px-3 py-2 text-sm" />
@@ -1428,16 +1536,15 @@ export function AdminBusinessModules({
                     <h3 className="font-display text-xl font-semibold text-ink">Service packages</h3>
                     <p className="mt-1 text-sm text-ink/50">Bundle services at a set price. Packages appear in their own booking category and can feature on the customer banner.</p>
                   </div>
-                  <button type="button" onClick={() => setShowPackageForm(true)} className="min-h-10 rounded-lg bg-ink px-4 text-sm font-semibold text-white hover:bg-ink/85">+ New package</button>
                 </div>
-                <div className="mb-4 flex flex-wrap gap-2" aria-label="Filter packages">
+                <div className="admin-toolbar mb-4 flex flex-wrap gap-2" aria-label="Filter packages">
                   {(["all", "active", "inactive"] as const).map((status) => (
                     <button key={status} type="button" onClick={() => setPackageStatusFilter(status)} className={`min-h-9 rounded-full px-3 text-xs font-semibold capitalize ${packageStatusFilter === status ? "bg-ink text-white" : "border border-mist bg-white text-ink/60 hover:border-sage"}`}>
                       {status === "all" ? `All ${packages.length}` : `${status} ${packages.filter((item) => item.is_active === (status === "active")).length}`}
                     </button>
                   ))}
                 </div>
-                {isLoading ? <p className="py-8 text-sm text-ink/50">Loading packages…</p> : (
+                {isLoading ? <DashboardSkeletonGrid count={3} variant="panel" label="Loading packages" className="py-3 sm:grid-cols-2 xl:grid-cols-3" /> : (
                   <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                     {packages.filter((item) => packageStatusFilter === "all" || item.is_active === (packageStatusFilter === "active")).map((packageItem) => (
                       <article key={packageItem.id} className="overflow-hidden rounded-xl border border-mist bg-white shadow-sm transition-shadow hover:shadow-md">
@@ -1451,7 +1558,7 @@ export function AdminBusinessModules({
                             <h4 className="font-semibold text-ink">{packageItem.title}</h4>
                             <p className="mt-1 line-clamp-2 min-h-8 text-xs text-ink/55">{packageItem.description || "No description added."}</p>
                           </div>
-                          <p className="text-[10px] text-ink/50">{packageItem.service_package_items.map((item) => item.services?.name ?? "Service").join(" · ")}</p>
+                          <p className="text-[10px] text-ink/50">{(packageItem.service_package_items ?? []).map((item) => item.services?.name ?? "Service").join(" · ")}</p>
                           <div className="flex items-center justify-between border-t border-mist pt-2">
                             <label className="flex min-h-9 items-center gap-2 text-[11px] font-medium text-ink/60">
                               <input type="checkbox" checked={packageItem.is_active} disabled={isSaving} onChange={() => void setPackageActive(packageItem)} />
@@ -1558,9 +1665,12 @@ export function AdminBusinessModules({
                       )}
                     </div>
                   ) : (
-                    <p className="mt-2 text-xs text-ink/55">{isLoading ? "Loading completed visits…" : "No completed visits are waiting for payment."}</p>
+                    isLoading
+                      ? <DashboardSkeletonGrid count={1} variant="queue" label="Loading completed visits" className="mt-2" />
+                      : <p className="mt-2 text-xs text-ink/55">No completed visits are waiting for payment.</p>
                   )}
                 </div>
+                <p className="text-center text-[10px] text-ink/50">Review services · choose payment · complete guest visit</p>
                 <button
                   type="button"
                   disabled={candidates.length === 0 || isLoading}
@@ -1568,12 +1678,11 @@ export function AdminBusinessModules({
                     setSelectedTicket(candidates.length === 1 ? candidates[0].id : "");
                     setShowCheckoutForm(true);
                   }}
-                  className="dashboard-primary-action flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
+                  className="dashboard-primary-action inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <ReceiptText size={16} aria-hidden="true" />
                   {candidates.length ? "Take payment" : "No visits to checkout"}
                 </button>
-                <p className="text-center text-[10px] text-ink/50">Review services · choose payment · complete guest visit</p>
               </div>
             </section>
             {showPaymentHistory && <section className="min-w-0 rounded-2xl border border-sage/25 bg-white p-3 shadow-[0_8px_24px_rgba(47,74,59,0.06)] sm:p-4">
@@ -1592,7 +1701,7 @@ export function AdminBusinessModules({
               </div>
               {transactionAdjustmentsUnavailable && (
                 <p role="status" className="mt-4 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-xs text-ink/75">
-                  Payments and digital receipts remain available, but refund/void history is disabled until migration <code>20261027130000_add_pos_adjustments.sql</code> is applied to Supabase.
+                  Refund and void history is currently unavailable.
                 </p>
               )}
               {isReceptionist && !transactionAdjustmentsUnavailable && (
@@ -1600,7 +1709,7 @@ export function AdminBusinessModules({
                   Refund and void requests need approval from a different administrator.
                 </p>
               )}
-              {isLoading ? <p className="py-8 text-sm text-ink/50">Loading receipts…</p> : transactions.length === 0 ? <p className="py-8 text-sm text-ink/50">No payments recorded yet.</p> : (
+              {isLoading ? <DashboardSkeletonGrid count={3} variant="queue" label="Loading receipts" className="py-3" /> : transactions.length === 0 ? <p className="py-8 text-sm text-ink/50">No payments recorded yet.</p> : (
                 <ul className="mt-3 grid gap-1.5" aria-label="Salon visit receipts">
                   {paginatedTransactions.items.map((transaction) => (
                     <li key={transaction.id} className="rounded-xl border border-sage/15 bg-white px-3 py-2.5 transition-colors hover:border-sage/35 hover:bg-[var(--app-surface-soft)]">
@@ -1622,7 +1731,9 @@ export function AdminBusinessModules({
                             <p className="text-sm font-bold tabular-nums text-ink">₱{Number(transaction.total_amount).toFixed(2)}</p>
                             <StatusBadge status={transaction.status}>{transaction.status}</StatusBadge>
                           </div>
-                          {(canReviewPosAdjustments || isReceptionist) && transaction.status === "paid" && (
+                          {!transactionAdjustmentsUnavailable
+                            && (canReviewPosAdjustments || isReceptionist)
+                            && transaction.status === "paid" && (
                             <div className="relative min-w-9">
                               <button
                                 type="button"
@@ -1646,9 +1757,9 @@ export function AdminBusinessModules({
                           )}
                         </div>
                       </div>
-                      {transaction.adjustments.length > 0 && (
+                      {(transaction.adjustments ?? []).length > 0 && (
                         <div className="mt-2 border-t border-sage/20 pt-2">
-                          {transaction.adjustments.map((adjustment) => (
+                          {(transaction.adjustments ?? []).map((adjustment) => (
                             <div key={adjustment.id} className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px] text-ink/60" title={adjustment.reason}>
                               <span className="capitalize">{adjustment.adjustment_type}</span>
                               <span>₱{Number(adjustment.amount).toFixed(2)}</span>
@@ -1750,14 +1861,34 @@ export function AdminBusinessModules({
               </div>
               <button type="button" onClick={() => void loadModule()} className="min-h-10 rounded-lg border border-mist px-4 text-sm font-semibold text-ink/70 hover:bg-porcelain">Refresh</button>
             </div>
+            <div className="mx-4 mb-4 rounded-xl border border-mist bg-porcelain/50 p-4 sm:mx-6">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h4 className="text-sm font-semibold">Import anonymous survey summary</h4>
+                  <p className="mt-1 max-w-2xl text-xs text-ink/55">
+                    Export the worksheet as CSV or TSV. Only response counts and average scores are logged; raw answers and respondent codes are not saved.
+                  </p>
+                </div>
+                <label className="ui-button-secondary inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold">
+                  <Upload size={15} aria-hidden="true" />
+                  {isImportingSurvey ? "Importing…" : "Choose CSV/TSV"}
+                  <input
+                    type="file"
+                    accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"
+                    onChange={(event) => void importSurveySummary(event)}
+                    disabled={isImportingSurvey}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+            </div>
             <div className="px-4 pb-4 sm:px-6">
-              <label className="relative block">
-                <span className="sr-only">Search audit logs</span>
-                <svg viewBox="0 0 24 24" aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/40" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" strokeLinecap="round" /></svg>
-                <input type="search" value={auditSearch} onChange={(event) => { setAuditSearch(event.target.value); setAuditPage(1); }} placeholder="Search logs..." className="dashboard-filter-control w-full outline-none focus:border-sage" style={{ paddingLeft: "2.5rem" }} />
-              </label>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="mr-1 text-xs font-medium text-ink/45">Filters</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="relative block min-w-56 flex-1">
+                  <span className="sr-only">Search audit logs</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/40" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.5 4.5" strokeLinecap="round" /></svg>
+                  <input type="search" value={auditSearch} onChange={(event) => { setAuditSearch(event.target.value); setAuditPage(1); }} placeholder="Search logs..." className="dashboard-filter-control w-full outline-none focus:border-sage" style={{ paddingLeft: "2.5rem" }} />
+                </label>
                 <select value={auditRole} onChange={(event) => { setAuditRole(event.target.value); setAuditPage(1); }} aria-label="Filter by role" className="dashboard-filter-control min-w-44 text-sm">
                   <option value="all">All roles</option>
                   {[...new Set(auditLogs.map((log) => log.actor_role))].sort().map((role) => <option key={role} value={role}>{role}</option>)}
@@ -1774,17 +1905,10 @@ export function AdminBusinessModules({
                   <option value="success">Success</option>
                   <option value="failed">Failed</option>
                 </select>
-                <button type="button" onClick={exportAuditLogs} disabled={filteredAuditLogs.length === 0} className="ml-auto inline-flex min-h-10 items-center gap-2 rounded-lg border border-mist px-4 text-sm font-semibold text-ink/75 hover:bg-porcelain disabled:opacity-40">
-                  <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                  Export
-                </button>
               </div>
             </div>
-            <div className="border-y border-mist px-4 py-3 text-xs text-ink/50 sm:px-6">
-              {isLoading ? "Loading audit logs…" : `Showing ${filteredAuditLogs.length} of ${auditLogs.length} logs`}
-            </div>
             {isLoading ? (
-              <p className="px-4 py-8 text-sm text-ink/50 sm:px-6">Loading audit logs…</p>
+              <DashboardSkeletonGrid count={3} variant="queue" label="Loading audit logs" className="px-4 py-3 sm:px-6" />
             ) : filteredAuditLogs.length === 0 ? (
               <p className="px-4 py-8 text-sm text-ink/50 sm:px-6">{auditLogs.length === 0 ? "No audit events have been recorded yet." : "No logs match these filters."}</p>
             ) : (
@@ -1811,8 +1935,8 @@ export function AdminBusinessModules({
                         Object.entries(metadata).filter(([key]) => !["summary", "before", "previous", "status"].includes(key))
                       );
                       return (
-                        <tr key={log.id} className="border-b border-mist/70 align-top hover:bg-porcelain/60">
-                          <td data-label="Log No." className="break-words px-3 py-3 text-xs text-ink/50">{(paginatedAuditLogs.page - 1) * 10 + index + 1}</td>
+                        <tr key={log.id} className={`border-b border-mist/70 align-top hover:bg-porcelain/60 ${index % 2 === 0 ? "bg-white" : "bg-gray-50"}`}>
+                          <td data-label="Log No." className="break-words px-3 py-3 text-xs text-ink/50">{(paginatedAuditLogs.page - 1) * 5 + index + 1}</td>
                           <td data-label="Date & Time" className="break-words px-3 py-3 text-xs text-ink/55">{new Date(log.created_at).toLocaleString()}</td>
                           <td data-label="Name" className="break-words px-3 py-3 font-medium">{log.actor_name}</td>
                           <td data-label="Role" className="break-words px-3 py-3 text-xs text-ink/60">{log.actor_role}</td>
@@ -1849,7 +1973,7 @@ export function AdminBusinessModules({
                 <h2 className="mt-1 font-display text-xl font-semibold text-[var(--color-ink)]">Build a report</h2>
                 <p className="mt-1 text-sm text-[var(--app-ink-muted)]">Choose what to include and how to export it.</p>
               </div>
-              <form onSubmit={(event) => void loadReport(event)} className="space-y-5">
+              <form id="admin-report-form" onSubmit={(event) => void loadReport(event)} className="space-y-5">
                 <div>
                   <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--app-ink-muted)]">Report type</p>
                   <button
@@ -1924,7 +2048,7 @@ export function AdminBusinessModules({
                 </fieldset>
 
                 <div className="space-y-2 border-t border-[var(--app-border)] pt-4">
-                  <button type="submit" disabled={isLoading} className="dashboard-primary-action min-h-11 w-full rounded-xl px-4 text-sm font-semibold disabled:cursor-wait disabled:opacity-50">
+                  <button type="submit" disabled={isLoading} className="dashboard-primary-action min-h-11 w-full rounded-xl px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
                     {isLoading ? "Generating…" : "Generate preview"}
                   </button>
                   <button type="button" onClick={exportReport} disabled={!report} className="min-h-11 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-4 text-sm font-semibold text-[var(--color-ink)] transition hover:bg-[var(--app-surface-soft)] disabled:cursor-not-allowed disabled:opacity-45">
@@ -1970,13 +2094,13 @@ export function AdminBusinessModules({
                   </div>
                 )}
                 {report.rows.length === 0 ? <p className="px-5 py-8 text-center text-sm text-[var(--app-ink-muted)]">No report data in this date range.</p> : (
-                  <div className="overflow-x-hidden">
-                    <table className="admin-responsive-table w-full table-fixed text-left text-sm">
+                  <div className="overflow-x-auto">
+                    <table className="admin-responsive-table w-full min-w-[60rem] text-left text-sm">
                       <thead className="bg-[var(--app-surface-soft)] text-[10px] font-bold uppercase tracking-wide text-[var(--app-ink-muted)]">
                         <tr>{Object.keys(report.rows[0]).map((key) => <th key={key} className="px-4 py-3">{key.replaceAll(/([A-Z])/g, " $1").replaceAll("_", " ")}</th>)}</tr>
                       </thead>
                       <tbody>
-                        {paginatedReportRows.items.map((row, index) => (
+                        {report.rows.map((row, index) => (
                           <tr key={index} className="border-b border-[var(--app-border)]/70 hover:bg-[var(--app-canvas)]">
                             {Object.entries(row).map(([key, value]) => <td key={key} data-label={key.replaceAll(/([A-Z])/g, " $1").replaceAll("_", " ")} className="px-4 py-3 text-[var(--app-ink-muted)]">{key === "noShowRate" && typeof value === "number" ? `${value.toFixed(1)}%` : typeof value === "number" && /revenue|discount|value/i.test(key) ? `₱${value.toFixed(2)}` : value ?? "—"}</td>)}
                           </tr>
@@ -1984,17 +2108,6 @@ export function AdminBusinessModules({
                       </tbody>
                     </table>
                   </div>
-                )}
-                {report.rows.length > 0 && (
-                  <PaginationControls
-                    page={paginatedReportRows.page}
-                    totalPages={paginatedReportRows.totalPages}
-                    firstItem={paginatedReportRows.firstItem}
-                    lastItem={paginatedReportRows.lastItem}
-                    totalItems={report.rows.length}
-                    onPageChange={setReportPage}
-                    label="Report rows"
-                  />
                 )}
               </section>
             ) : (
@@ -2009,34 +2122,57 @@ export function AdminBusinessModules({
           </div>
         )}
 
+        {!isModuleDialogOpen && ["customer-tagging", "promotions-events"].includes(module) && (
+          <div className="admin-floating-actions">
+            {module === "customer-tagging" && (
+              <button type="button" onClick={() => setShowCustomerForm(true)} className="dashboard-primary-action min-h-11 rounded-lg px-5 text-sm font-semibold">
+                + Add customer
+              </button>
+            )}
+            {module === "promotions-events" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPromotionId(null);
+                  setPromotionForm(emptyPromotionForm());
+                  setShowPromotionForm(true);
+                }}
+                className="dashboard-primary-action min-h-11 rounded-lg px-5 text-sm font-semibold"
+              >
+                + New promotion
+              </button>
+            )}
+          </div>
+        )}
+
         {module === "backup-restore" && (
           <div className="mt-2 flex min-h-0 flex-1 flex-col gap-3">
             <header className="flex flex-wrap items-end justify-between gap-2">
               <div>
                 <h2 className="font-display text-xl font-semibold text-[var(--color-ink)]">Backup &amp; restore</h2>
                 <p className="mt-1 max-w-3xl text-xs leading-5 text-[var(--app-ink-muted)]">
-                  Download a backup or restore saved data. Sign-in credentials are never included.
+                  Save or restore salon data.
                 </p>
               </div>
               <span className={`inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 text-[10px] font-semibold ${
-                backupFilesAvailable === null
+                backupSchedule === null
                   ? "bg-[var(--app-surface-soft)] text-[var(--app-ink-muted)]"
-                  : backupFilesAvailable
+                  : backupSchedule.enabled
                     ? "bg-success-soft text-success"
                     : "bg-clay-light text-clay"
               }`}>
                 <span className={`h-2 w-2 rounded-full ${
-                  backupFilesAvailable === null
+                  backupSchedule === null
                     ? "bg-[var(--app-ink-muted)]"
-                    : backupFilesAvailable
+                    : backupSchedule.enabled
                       ? "bg-success"
                       : "bg-clay"
                 }`} aria-hidden="true" />
-                {backupFilesAvailable === null
-                  ? "Checking backup drive…"
-                  : backupFilesAvailable
-                    ? "Backup drive connected"
-                    : "Backup drive not connected"}
+                {backupSchedule === null
+                  ? "Checking backup schedule…"
+                  : backupSchedule.enabled
+                    ? "Automatic backup scheduled"
+                    : "Automatic backup disabled"}
               </span>
             </header>
 
@@ -2044,12 +2180,12 @@ export function AdminBusinessModules({
               <section aria-labelledby="backup-actions-title" className="flex min-h-0 flex-col rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 shadow-[var(--app-shadow)] sm:p-5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--app-accent)]">Backup manager</p>
-                    <h3 id="backup-actions-title" className="mt-0.5 font-display text-lg font-semibold text-[var(--color-ink)]">Manage your data</h3>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--app-accent)]">Backup</p>
+                    <h3 id="backup-actions-title" className="mt-0.5 font-display text-lg font-semibold text-[var(--color-ink)]">Manage backup</h3>
                   </div>
-                  <div role="tablist" aria-label="Backup actions" className="flex rounded-full bg-[var(--app-surface-soft)] p-1">
-                    <button type="button" role="tab" aria-selected={backupMode === "download"} onClick={() => setBackupMode("download")} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${backupMode === "download" ? "bg-[var(--app-accent)] text-white shadow-sm" : "text-[var(--app-ink-muted)]"}`}>Download backup</button>
-                    <button type="button" role="tab" aria-selected={backupMode === "restore"} onClick={() => setBackupMode("restore")} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${backupMode === "restore" ? "bg-[var(--app-accent)] text-white shadow-sm" : "text-[var(--app-ink-muted)]"}`}>Restore file</button>
+                  <div role="tablist" aria-label="Backup actions" className="admin-tab-bar grid grid-cols-2 gap-2">
+                    <button type="button" role="tab" aria-selected={backupMode === "download"} onClick={() => setBackupMode("download")} className="min-h-11 rounded-lg px-3 text-xs font-semibold">Download backup</button>
+                    <button type="button" role="tab" aria-selected={backupMode === "restore"} onClick={() => setBackupMode("restore")} className="min-h-11 rounded-lg px-3 text-xs font-semibold">Restore file</button>
                   </div>
                 </div>
 
@@ -2058,19 +2194,20 @@ export function AdminBusinessModules({
                     <div className="flex items-start gap-2">
                       <Download className="mt-0.5 h-4 w-4 shrink-0 text-[var(--app-accent)]" aria-hidden="true" />
                       <div>
-                        <p className="text-sm font-semibold text-[var(--color-ink)]">Create a fresh backup</p>
-                        <p className="mt-0.5 text-xs leading-4 text-[var(--app-ink-muted)]">Download a complete JSON backup.</p>
+                        <p className="text-sm font-semibold text-[var(--color-ink)]">Create backup</p>
                       </div>
                     </div>
-                    <button type="button" disabled={isSaving} onClick={() => setShowBackupConfirmation(true)} className="inline-flex min-h-9 items-center gap-2 rounded-full bg-[var(--app-accent)] px-4 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50">
-                      <Download className="h-4 w-4" aria-hidden="true" />
-                      {isSaving ? "Preparing…" : "Download backup"}
+                    <button type="button" disabled={isSaving} onClick={() => {
+                      setBackupPassword("");
+                      setBackupPasswordError(null);
+                      setShowBackupConfirmation(true);
+                    }} className="dashboard-primary-action min-h-11 rounded-lg px-4 text-sm font-semibold disabled:opacity-50">
+                      Create backup
                     </button>
                   </div>
                 ) : (
                   <div className="mt-3 rounded-xl bg-[var(--app-canvas)] px-3 py-3">
-                    <p className="text-sm font-semibold text-[var(--color-ink)]">Restore from a backup file</p>
-                    <p className="mt-0.5 text-xs leading-4 text-[var(--app-ink-muted)]">Replaces saved data. Sign-in credentials stay unchanged.</p>
+                    <p className="text-sm font-semibold text-[var(--color-ink)]">Restore backup</p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-full bg-[var(--app-accent-soft)] px-4 text-xs font-semibold text-[var(--app-accent)] transition hover:opacity-80">
                         <Upload className="h-4 w-4" aria-hidden="true" />
@@ -2085,32 +2222,25 @@ export function AdminBusinessModules({
                           {backupFile.name} · {(backupFile.size / 1024 / 1024).toFixed(2)} MB
                         </span>
                       )}
-                      {backupFile && (
-                        <button
-                          type="button"
-                          disabled={isSaving}
-                          onClick={() => setShowRestoreConfirmation(true)}
-                          className="min-h-9 rounded-full border border-[var(--app-border)] px-4 text-xs font-semibold text-[var(--color-ink)] transition hover:bg-[var(--app-surface-soft)] disabled:opacity-50"
-                        >
-                          Review restore
-                        </button>
-                      )}
                     </div>
                     {backupRestorePreview && (
-                      <ul aria-label="Selected backup contents" className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] leading-4 text-[var(--app-ink-muted)] sm:grid-cols-4">
-                        {BACKUP_SUMMARY_GROUPS.map(({ label }) => (
-                          <li key={label} className="truncate">{label}: {backupRestorePreview.recordCounts[label]}</li>
+                      <ul aria-label="Selected backup contents" className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] leading-4 text-[var(--app-ink-muted)] sm:grid-cols-3">
+                        {Object.entries(backupRestorePreview.recordCounts).map(([label, count]) => (
+                          <li key={label} className="truncate">{label}: {count}</li>
                         ))}
                       </ul>
                     )}
+                    <div className="mt-3 flex justify-end">
+                      <button type="button" disabled={!backupFile || !backupRestorePreview || isSaving} onClick={() => setShowRestoreConfirmation(true)} className="dashboard-primary-action min-h-11 rounded-lg px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+                        Review restore
+                      </button>
+                    </div>
                   </div>
                 )}
 
                 <div className="mt-auto grid grid-cols-2 gap-3 pt-4 sm:grid-cols-4">
                   {[
                     { label: "Records", value: backupSummaryCounts ? totalBackupRecords.toLocaleString() : "—" },
-                    { label: "USB snapshots", value: isLoading ? "…" : backupFiles.length.toString() },
-                    { label: "Schedule", value: backupSchedule?.enabled ? "4 cycles" : "Off" },
                     { label: "Latest export", value: latestExport ? new Date(latestExport.created_at).toLocaleDateString() : "None yet" },
                   ].map(({ label, value }) => (
                     <div key={label} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2.5">
@@ -2119,11 +2249,6 @@ export function AdminBusinessModules({
                     </div>
                   ))}
                 </div>
-                <p className="mt-2 text-[10px] leading-4 text-[var(--app-ink-muted)]">
-                  {downloadState.status === "running"
-                    ? "Preparing backup…"
-                    : "Counts are from the latest export."}
-                </p>
               </section>
 
               <section aria-labelledby="recent-backups-title" className="flex min-h-0 flex-col rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 shadow-[var(--app-shadow)] sm:p-5">
@@ -2134,23 +2259,21 @@ export function AdminBusinessModules({
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="rounded-full bg-[var(--app-accent-soft)] px-2.5 py-1 text-[10px] font-semibold text-[var(--app-accent)]">{backupFiles.length} files</span>
-                    <button type="button" onClick={() => void loadModule(false)} aria-label="Refresh backup files" className="rounded-full border border-[var(--app-border)] p-2 text-[var(--app-ink-muted)] hover:bg-[var(--app-surface-soft)]">
+                    <button type="button" disabled={isLoading} onClick={() => void loadModule()} aria-label="Refresh backup files" title="Refresh backup files" className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--app-border)] p-2 text-[var(--app-ink-muted)] disabled:cursor-not-allowed disabled:opacity-50">
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     <HardDriveDownload className="h-5 w-5 text-[var(--app-accent)]" aria-hidden="true" />
                   </div>
                 </div>
                 {isLoading ? (
-                  <p className="py-4 text-xs text-[var(--app-ink-muted)]">Loading saved backups…</p>
+                  <DashboardSkeletonGrid count={2} variant="panel" label="Loading saved backups" className="grid-cols-1 py-2" />
                 ) : !backupFilesAvailable ? (
                   <div className="mt-3 rounded-xl border border-dashed border-[var(--app-border)] px-3 py-4 text-center">
-                    <p className="text-xs font-medium text-[var(--color-ink)]">Backup destination unavailable</p>
-                    <p className="mt-1 text-[10px] leading-4 text-[var(--app-ink-muted)]">{backupFilesMessage ?? "Connect the backup drive or check the API folder."}</p>
+                    <p className="text-xs font-medium text-[var(--color-ink)]">{backupFilesMessage ?? "Scheduled backups unavailable."}</p>
                   </div>
                 ) : backupFiles.length === 0 ? (
                   <div className="mt-3 rounded-xl border border-dashed border-[var(--app-border)] px-3 py-4 text-center">
-                    <p className="text-xs font-medium text-[var(--color-ink)]">No scheduled snapshot files found</p>
-                    <p className="mt-1 text-[10px] leading-4 text-[var(--app-ink-muted)]">A snapshot will appear after the next scheduled backup.</p>
+                    <p className="text-xs font-medium text-[var(--color-ink)]">No scheduled backups</p>
                   </div>
                 ) : (
                   <ul className="mt-2 divide-y divide-[var(--app-border)]">
@@ -2196,15 +2319,11 @@ export function AdminBusinessModules({
             <section aria-labelledby="operational-reset-title" className="rounded-2xl border border-clay/40 bg-[var(--app-surface)] p-4 shadow-[var(--app-shadow)] sm:p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-clay">Destructive action</p>
                   <h3 id="operational-reset-title" className="mt-0.5 font-display text-lg font-semibold text-[var(--color-ink)]">Clear transactions and staff accounts</h3>
-                  <p className="mt-1 max-w-3xl text-xs leading-5 text-[var(--app-ink-muted)]">
-                    Removes staff and customer sign-in accounts, customer records and tags, promotions and redemptions, queue/service transactions, duration and model history, and package balances. Service durations are cleared; admin accounts, the service catalog and prices, configured service chairs, and service packages stay.
-                  </p>
                 </div>
                 <button
                   type="button"
-                  disabled={isSaving || isLoading || !operationalResetPreview?.hasRecentBackup}
+                  disabled
                   onClick={() => {
                     setOperationalResetConfirmation("");
                     setShowOperationalResetConfirmation(true);
@@ -2214,25 +2333,24 @@ export function AdminBusinessModules({
                   Review reset
                 </button>
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-[var(--app-ink-muted)]">
-                <span>{operationalResetPreview?.staff.length ?? 0} staff accounts</span>
-                <span>
-                  {operationalResetPreview?.hasRecentBackup
-                    ? `Fresh backup exported ${operationalResetPreview.exportedAt
-                      ? new Date(operationalResetPreview.exportedAt).toLocaleString()
-                      : "recently"}`
-                    : "Download a fresh backup to enable reset"}
-                </span>
-              </div>
             </section>
 
-            <footer className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-2.5 text-[10px]">
-              <div className="flex items-center gap-2">
-                <span className="text-[var(--app-ink-muted)]">{backupSchedule?.enabled ? `Daily · weekly · monthly · yearly at ${backupSchedule.time} ${backupSchedule.timeZone}` : "Set LYNQ_BACKUP_DIR on the API computer for scheduled backups."}</span>
-              </div>
-              {backupSchedule?.enabled && <span className="text-[var(--app-ink-muted)]">Retention: {backupSchedule.retention.daily} daily / {backupSchedule.retention.weekly} weekly / {backupSchedule.retention.monthly} monthly / {backupSchedule.retention.yearly} yearly</span>}
-              {backupSchedule?.lastRunAt && <span className="text-[var(--app-ink-muted)]">{backupSchedule.lastRunMessage} <time dateTime={backupSchedule.lastRunAt}>{new Date(backupSchedule.lastRunAt).toLocaleString()}</time></span>}
-            </footer>
+            {backupSchedule && (
+              <footer role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-2.5 text-[10px]">
+                {backupSchedule.enabled ? (
+                  <span className="text-[var(--app-ink-muted)]">
+                    Daily automatic backup at {formatBackupTime(backupSchedule.time)} ({backupSchedule.timeZone}). Retention: {backupSchedule.retention.daily} daily / {backupSchedule.retention.weekly} weekly / {backupSchedule.retention.monthly} monthly / {backupSchedule.retention.yearly} yearly.
+                  </span>
+                ) : (
+                  <span className="text-clay">Automatic backup is disabled because no destination is configured.</span>
+                )}
+                {backupSchedule.lastRunAt && (
+                  <span className="text-[var(--app-ink-muted)]">
+                    {backupSchedule.lastRunMessage} <time dateTime={backupSchedule.lastRunAt}>{new Date(backupSchedule.lastRunAt).toLocaleString()}</time>
+                  </span>
+                )}
+              </footer>
+            )}
             {showBackupConfirmation && (
               <div className="fixed inset-0 z-[130] flex items-center justify-center bg-ink/45 p-4" role="presentation">
                 <section
@@ -2241,7 +2359,7 @@ export function AdminBusinessModules({
                   aria-labelledby="backup-confirmation-title"
                   className="w-full max-w-lg rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-5 shadow-2xl sm:p-6"
                 >
-                  <p className="text-xs font-bold uppercase tracking-wider text-[var(--app-accent)]">Full operational backup</p>
+                  <p className="text-xs font-bold uppercase tracking-wider text-[var(--app-accent)]">Admin data backup</p>
                   <h3 id="backup-confirmation-title" className="mt-1 font-display text-xl font-semibold text-[var(--color-ink)]">
                     Create and download this backup?
                   </h3>
@@ -2252,19 +2370,39 @@ export function AdminBusinessModules({
                     {BACKUP_SUMMARY_GROUPS.map(({ label }) => <li key={label}>{label}</li>)}
                   </ul>
                   <p className="mt-3 text-xs leading-5 text-[var(--app-ink-muted)]">
-                    Sign-in credentials and external-provider secrets are never included. Staff/customer sign-in identities are not created or replaced by a restore. A percentage tracks data transfer when the browser reports its size; the browser manages the final file save and its location.
+                    Login credentials and external-provider secrets are never included. Staff/customer login identities are not created or replaced by a restore. A percentage tracks data transfer when the browser reports its size; the browser manages the final file save and its location.
                   </p>
                   <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                     <button
                       type="button"
-                      onClick={() => setShowBackupConfirmation(false)}
+                      disabled={isSaving}
+                      onClick={() => {
+                        setShowBackupConfirmation(false);
+                        setBackupPassword("");
+                        setBackupPasswordError(null);
+                      }}
                       className="min-h-10 rounded-lg border border-[var(--app-border)] px-4 text-sm font-semibold text-[var(--color-ink)] hover:bg-[var(--app-surface-soft)]"
                     >
                       Cancel
                     </button>
+                    <label className="w-full text-xs font-semibold text-[var(--color-ink)] sm:mr-auto sm:max-w-64">
+                      Administrator password
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        value={backupPassword}
+                        onChange={(event) => {
+                          setBackupPassword(event.target.value);
+                          setBackupPasswordError(null);
+                        }}
+                        disabled={isSaving}
+                        className="dashboard-filter-control mt-1 min-h-10 w-full"
+                      />
+                      {backupPasswordError && <span role="alert" className="mt-1 block text-clay">{backupPasswordError}</span>}
+                    </label>
                     <button
                       type="button"
-                      disabled={isSaving}
+                      disabled={isSaving || !backupPassword}
                       onClick={() => void exportBackup()}
                       className="min-h-10 rounded-lg bg-[var(--app-accent)] px-4 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
                     >
@@ -2294,29 +2432,30 @@ export function AdminBusinessModules({
                     The selected file contains:
                   </p>
                   <ul className="mt-2 grid gap-1.5 text-sm text-[var(--color-ink)] sm:grid-cols-2">
-                    {BACKUP_SUMMARY_GROUPS.map(({ label }) => (
-                      <li key={label}>{label}: {backupRestorePreview.recordCounts[label]}</li>
+                    {Object.entries(backupRestorePreview.recordCounts).map(([label, count]) => (
+                      <li key={label}>{label}: {count}</li>
                     ))}
                   </ul>
                   <p className="mt-3 rounded-lg bg-clay-light px-3 py-2 text-xs leading-5 text-clay">
-                    This replaces all backed-up operational data. Authentication credentials and provider secrets are excluded; restoring profile records requires their existing sign-in identities to remain available.
+                    This replaces the customer, promotion, and POS data included in this file. Queue, staff, and salon settings are not included.
                   </p>
+                  <p className="mt-2 text-xs leading-5 text-[var(--app-ink-muted)]">Restore is disabled until the database restore function is available and verified.</p>
                   <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                     <button
                       type="button"
                       disabled={isSaving}
                       onClick={() => setShowRestoreConfirmation(false)}
-                      className="min-h-10 rounded-lg border border-[var(--app-border)] px-4 text-sm font-semibold text-[var(--color-ink)] hover:bg-[var(--app-surface-soft)] disabled:opacity-50"
+                      className="form-cancel-action min-h-10 rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
-                      disabled={isSaving}
+                      disabled
                       onClick={() => void restoreBackup()}
-                      className="min-h-10 rounded-lg bg-clay px-4 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                      className="min-h-10 rounded-lg bg-clay px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {isSaving ? "Restoring…" : "Replace data and restore"}
+                      Restore unavailable
                     </button>
                   </div>
                 </section>
@@ -2385,7 +2524,7 @@ export function AdminBusinessModules({
                       type="button"
                       disabled={isSaving || !operationalResetPreview.hasRecentBackup || operationalResetConfirmation !== operationalResetPreview.confirmationPhrase}
                       onClick={() => void resetOperationalData()}
-                      className="min-h-10 rounded-lg bg-clay px-4 text-sm font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="ui-button-danger min-h-10 rounded-lg px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {isSaving ? "Clearing data…" : "Delete accounts and clear data"}
                     </button>

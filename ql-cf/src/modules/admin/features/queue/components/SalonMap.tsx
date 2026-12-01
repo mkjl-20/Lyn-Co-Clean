@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { mapServiceSeatsToLayout, SEAT_LAYOUT, type SeatArea, type SeatSpot } from './salonMapLayout';
+import { mapServiceSeatsToLayout, SEAT_LAYOUT, type SeatArea, type SeatSpot } from '@/shared/lib/salonMapLayout';
 
-export type { SeatArea } from './salonMapLayout';
+export type { SeatArea } from '@/shared/lib/salonMapLayout';
 
 export type SeatStatus = 'free' | 'busy' | 'reserved' | 'unavailable' | 'unconfigured';
 
@@ -175,22 +175,6 @@ function SalonFixtures() {
           <line x1={0} y1={-28} x2={0} y2={28} />
         </g>
       ))}
-      {[691, 846, 985].map((y) => (
-        <g key={y} className="sm-worktable" transform={`translate(1200 ${y})`}>
-          <title>Nail workstation table</title>
-          <rect x={-18} y={-34} width={36} height={68} rx={5} />
-          <line x1={-10} y1={-22} x2={10} y2={-22} />
-          <circle cx={0} cy={18} r={5} />
-        </g>
-      ))}
-      {[235, 360].map((y) => (
-        <g key={y} className="sm-basin" transform={`translate(1454 ${y})`}>
-          <title>Shampoo basin</title>
-          <ellipse rx={25} ry={19} />
-          <ellipse className="sm-basin-inner" rx={13} ry={8} />
-          <circle className="sm-basin-drain" cy={2} r={2.5} />
-        </g>
-      ))}
     </g>
   );
 }
@@ -310,21 +294,6 @@ export function ServiceSeatMapPicker({
   );
 }
 
-const DEMO_SEATS: MapSeat[] = [
-  { id: 'hair-7', status: 'busy', occupant: 'Mika R.', service: 'Haircut (Women)', staff: 'Joy', ticket: 19, phone: '09171234567', since: '2:10 PM', endsAt: '3:00 PM' },
-  { id: 'hair-6', status: 'free' },
-  { id: 'hair-5', status: 'reserved', occupant: 'Ana L.', service: 'Hair color', ticket: 21, phone: '09175557788', since: '3:00 PM' },
-  { id: 'hair-4', status: 'free' },
-  { id: 'hair-3', status: 'free' },
-  { id: 'hair-2', status: 'busy', occupant: 'Leo P.', service: 'Haircut Mens', staff: 'Ben', ticket: 17, phone: '09184445566', since: '2:25 PM', endsAt: '2:55 PM' },
-  { id: 'hair-1', status: 'free' },
-  { id: 'nail-1', status: 'busy', occupant: 'Hary', service: 'Manicure (Regular)', staff: 'Cris', ticket: 18, phone: '09165463567', since: '2:30 PM', endsAt: '3:15 PM' },
-  { id: 'nail-2', status: 'free' },
-  { id: 'nail-3', status: 'free' },
-  { id: 'shampoo-1', status: 'free' },
-  { id: 'shampoo-2', status: 'free' },
-];
-
 const SALON_MAP_CSS = `
 .lq, .sm-wrap {
   --ink: #1d1d1f;
@@ -332,13 +301,13 @@ const SALON_MAP_CSS = `
   --line: #e6e6e8;
   --soft: #f6f6f7;
   --card: #fff;
-  --ok: #2f7a4d;
+  --ok: var(--salon-seat-available);
   --ok-bg: #e7f4ec;
-  --warn: #9a6b00;
+  --warn: var(--salon-seat-reserved);
   --warn-bg: #fbf0d4;
   --info: #1f5fa8;
   --info-bg: #e5effa;
-  --bad: #b3261e;
+  --bad: var(--salon-seat-in-use);
   --bad-bg: #fbe9e7;
   color: var(--ink);
 }
@@ -349,11 +318,11 @@ const SALON_MAP_CSS = `
 .sm-wall { stroke: var(--ink); stroke-width: 9; stroke-linejoin: round; }
 .sm-wall-solid { fill: var(--ink); }
 .sm-zone { opacity: .75; }
-.sm-zone-hair { fill: #ece8f7; }
-.sm-zone-nail { fill: #fbe8ef; }
-.sm-zone-desk { fill: #f3ecd9; }
-.sm-zone-shampoo { fill: #e2eff9; }
-.sm-zone-lounge { fill: #eaf3ea; }
+.sm-zone-hair { fill: var(--app-accent-soft); }
+.sm-zone-nail { fill: var(--app-warning-soft); }
+.sm-zone-desk { fill: var(--app-warning-soft); }
+.sm-zone-shampoo { fill: var(--app-info-soft); }
+.sm-zone-lounge { fill: var(--app-success-soft); }
 .sm-desk-wall { fill: var(--ink); }
 .sm-desk { fill: #fff; stroke: #8a8a90; stroke-width: 3; }
 .sm-desk-div { stroke: #c9c9ce; stroke-width: 3; }
@@ -368,11 +337,11 @@ const SALON_MAP_CSS = `
 .sm-chip-text { font-weight: 700; font-size: 25px; letter-spacing: .08em; fill: var(--ink); }
 .sm-chip-text.sm-chip-sm { font-size: 21px; letter-spacing: .04em; }
 .sm-chip { stroke: var(--ink); stroke-width: 2; }
-.sm-chip-hair { fill: #ece8f7; }
-.sm-chip-nail { fill: #fbe8ef; }
-.sm-chip-desk { fill: #f3ecd9; }
-.sm-chip-shampoo { fill: #e2eff9; }
-.sm-chip-lounge { fill: #eaf3ea; }
+.sm-chip-hair { fill: var(--app-accent-soft); }
+.sm-chip-nail { fill: var(--app-warning-soft); }
+.sm-chip-desk { fill: var(--app-warning-soft); }
+.sm-chip-shampoo { fill: var(--app-info-soft); }
+.sm-chip-lounge { fill: var(--app-success-soft); }
 .sm-seat { cursor: pointer; outline: none; }
 .sm-seat-disabled { cursor: default; }
 .sm-seat-halo { fill: transparent; stroke: transparent; stroke-width: 5; }
@@ -380,26 +349,26 @@ const SALON_MAP_CSS = `
 .sm-seat:hover .sm-seat-halo { fill: rgba(0,0,0,.06); }
 .sm-seat-num { font-weight: 700; font-size: 34px; pointer-events: none; }
 .sm-cushion, .sm-back { stroke-width: 3.5; }
-.sm-free .sm-cushion { fill: #374151; stroke: #1f2937; }
-.sm-free .sm-back { fill: #1f2937; stroke: #111827; }
+.sm-free .sm-cushion { fill: var(--salon-seat-available); stroke: var(--salon-seat-available); }
+.sm-free .sm-back { fill: var(--salon-seat-available); stroke: var(--salon-seat-available); }
 .sm-free .sm-seat-num { fill: #fff; }
-.sm-free .sm-bed-body { fill: #374151; stroke: #1f2937; }
-.sm-free .sm-bed-pillow { fill: #1f2937; }
-.sm-busy .sm-cushion { fill: #18181b; stroke: #09090b; }
-.sm-busy .sm-back { fill: #09090b; stroke: #000; }
+.sm-free .sm-bed-body { fill: var(--salon-seat-available); stroke: var(--salon-seat-available); }
+.sm-free .sm-bed-pillow { fill: var(--salon-seat-available); }
+.sm-busy .sm-cushion { fill: var(--salon-seat-in-use); stroke: var(--salon-seat-in-use); }
+.sm-busy .sm-back { fill: var(--salon-seat-in-use); stroke: var(--salon-seat-in-use); }
 .sm-busy .sm-seat-num { fill: #fff; }
-.sm-busy .sm-bed-body { fill: #18181b; stroke: #09090b; }
-.sm-busy .sm-bed-pillow { fill: #09090b; }
-.sm-reserved .sm-cushion { fill: #1e3a5f; stroke: #0f2742; }
-.sm-reserved .sm-back { fill: #0f2742; stroke: #0b1c30; }
+.sm-busy .sm-bed-body { fill: var(--salon-seat-in-use); stroke: var(--salon-seat-in-use); }
+.sm-busy .sm-bed-pillow { fill: var(--salon-seat-in-use); }
+.sm-reserved .sm-cushion { fill: var(--salon-seat-reserved); stroke: var(--salon-seat-reserved); }
+.sm-reserved .sm-back { fill: var(--salon-seat-reserved); stroke: var(--salon-seat-reserved); }
 .sm-reserved .sm-seat-num { fill: #fff; }
-.sm-reserved .sm-bed-body { fill: #1e3a5f; stroke: #0f2742; }
-.sm-reserved .sm-bed-pillow { fill: #0f2742; }
+.sm-reserved .sm-bed-body { fill: var(--salon-seat-reserved); stroke: var(--salon-seat-reserved); }
+.sm-reserved .sm-bed-pillow { fill: var(--salon-seat-reserved); }
 .sm-legend { display: flex; gap: 18px; justify-content: center; padding: 10px 0 2px; font-size: .85rem; color: var(--muted); }
 .sm-dot { display: inline-block; width: 12px; height: 12px; border-radius: 4px; margin-right: 6px; vertical-align: -1px; border: 2px solid; }
-.sm-dot-free { background: #374151; border-color: #1f2937; }
-.sm-dot-busy { background: #18181b; border-color: #09090b; }
-.sm-dot-reserved { background: #1e3a5f; border-color: #0f2742; }
+.sm-dot-free { background: var(--salon-seat-available); border-color: var(--salon-seat-available); }
+.sm-dot-busy { background: var(--salon-seat-in-use); border-color: var(--salon-seat-in-use); }
+.sm-dot-reserved { background: var(--salon-seat-reserved); border-color: var(--salon-seat-reserved); }
 .sm-side { border: 1px solid var(--line); border-radius: 16px; background: #fff; padding: 18px; }
 .sm-side-title { margin: 0 0 10px; font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 .sm-side-title:not(:first-child) { margin-top: 22px; }
@@ -407,11 +376,11 @@ const SALON_MAP_CSS = `
 .sm-area { display: grid; padding: 10px 12px; border-radius: 10px; border-left: 5px solid; }
 .sm-area-name { font-weight: 600; }
 .sm-area-note { color: var(--muted); font-size: .83rem; }
-.sm-area-hair { background: #f5f3fb; border-color: #b5a7e0; }
-.sm-area-nail { background: #fdf3f7; border-color: #eba3bd; }
-.sm-area-desk { background: #faf6ea; border-color: #d3bd7c; }
-.sm-area-shampoo { background: #f1f7fc; border-color: #8fbbe0; }
-.sm-area-lounge { background: #f3f9f3; border-color: #9fcaa2; }
+.sm-area-hair { background: var(--app-accent-soft); border-color: var(--app-accent); }
+.sm-area-nail { background: var(--app-warning-soft); border-color: var(--app-warning); }
+.sm-area-desk { background: var(--app-warning-soft); border-color: var(--app-warning); }
+.sm-area-shampoo { background: var(--app-info-soft); border-color: var(--app-info); }
+.sm-area-lounge { background: var(--app-success-soft); border-color: var(--app-success); }
 .sm-muted { color: var(--muted); font-size: .88rem; margin: 0; }
 .sm-detail { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
 .sm-detail-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -419,8 +388,8 @@ const SALON_MAP_CSS = `
 .sm-detail dt { color: var(--muted); }
 .sm-detail dd { margin: 0; font-weight: 600; }
 .sm-badge { font-size: .72rem; font-weight: 600; padding: 3px 10px; border-radius: 999px; }
-.sm-badge-free { background: var(--ok-bg); color: var(--ok); }
-.sm-badge-busy { background: var(--ink); color: #fff; }
+.sm-badge-free { background: var(--salon-seat-available); color: #fff; }
+.sm-badge-busy { background: var(--salon-seat-in-use); color: #fff; }
 .sm-badge-reserved { background: var(--warn-bg); color: var(--warn); }
 @media (max-width: 960px) { .sm-wrap { grid-template-columns: 1fr; } }
 .sm-canvas { padding: 20px 24px 14px; }
@@ -428,7 +397,7 @@ const SALON_MAP_CSS = `
 .sm-areas { gap: 10px; }
 .sm-tag rect { fill: var(--ink); }
 .sm-tag text { fill: #fff; font-weight: 600; font-size: 26px; }
-.sm-reserved .sm-tag rect { fill: #c58a00; }
+.sm-reserved .sm-tag rect { fill: var(--salon-seat-reserved); }
 .sm-canvas { padding: 36px 36px 20px; }
 .sm-wrap { grid-template-columns: minmax(0, 1fr) 320px; gap: 32px; }
 .sm-side { padding: 22px; }
@@ -451,8 +420,8 @@ const SALON_MAP_CSS = `
 .sm-zone { opacity: .55; }
 .sm-chip { stroke-width: 1.5; }
 @media (max-width: 960px) { .sm-side { grid-template-columns: 1fr; } }
-.sm-free .sm-tag rect { fill: #fff; stroke: var(--ok); stroke-width: 2.5; }
-.sm-free .sm-tag text { fill: var(--ok); }
+.sm-free .sm-tag rect { fill: var(--salon-seat-available); stroke: var(--salon-seat-available); stroke-width: 2.5; }
+.sm-free .sm-tag text { fill: #fff; }
 .sm-hint { text-align: center; color: var(--muted); font-size: .8rem; margin: 6px 0 0; }
 .sm-modal-back { position: fixed; inset: 0; background: rgba(20,20,22,.45); display: grid; place-items: center; z-index: 50; padding: 20px; }
 .sm-modal { background: #fff; border-radius: 18px; padding: 24px; width: min(460px, 100%); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
@@ -465,23 +434,23 @@ const SALON_MAP_CSS = `
 .sm-modal-grid dd { margin: 3px 0 0; font-weight: 600; }
 .sm-svg { user-select: none; -webkit-user-select: none; }
 .sm-zone { opacity: .95; }
-.sm-zone-hair { fill: #e4dcf6; }
-.sm-zone-nail { fill: #f9d8e4; }
-.sm-zone-desk { fill: #f2e2b8; }
-.sm-zone-shampoo { fill: #cfe4f6; }
-.sm-zone-lounge { fill: #d3ecd5; }
-.sm-chip-hair { fill: #e4dcf6; }
-.sm-chip-nail { fill: #f9d8e4; }
-.sm-chip-desk { fill: #f2e2b8; }
-.sm-chip-shampoo { fill: #cfe4f6; }
-.sm-chip-lounge { fill: #d3ecd5; }
+.sm-zone-hair { fill: var(--app-accent-soft); }
+.sm-zone-nail { fill: var(--app-warning-soft); }
+.sm-zone-desk { fill: var(--app-warning-soft); }
+.sm-zone-shampoo { fill: var(--app-info-soft); }
+.sm-zone-lounge { fill: var(--app-success-soft); }
+.sm-chip-hair { fill: var(--app-accent-soft); }
+.sm-chip-nail { fill: var(--app-warning-soft); }
+.sm-chip-desk { fill: var(--app-warning-soft); }
+.sm-chip-shampoo { fill: var(--app-info-soft); }
+.sm-chip-lounge { fill: var(--app-success-soft); }
 .sm-legend-areas { flex-wrap: wrap; padding-top: 4px; }
 .sm-sw { display: inline-block; width: 14px; height: 14px; border-radius: 4px; margin-right: 6px; vertical-align: -2px; border: 1.5px solid rgba(0,0,0,.35); }
-.sm-sw-hair { background: #e4dcf6; }
-.sm-sw-nail { background: #f9d8e4; }
-.sm-sw-desk { background: #f2e2b8; }
-.sm-sw-shampoo { background: #cfe4f6; }
-.sm-sw-lounge { background: #d3ecd5; }
+.sm-sw-hair { background: var(--app-accent-soft); }
+.sm-sw-nail { background: var(--app-warning-soft); }
+.sm-sw-desk { background: var(--app-warning-soft); }
+.sm-sw-shampoo { background: var(--app-info-soft); }
+.sm-sw-lounge { background: var(--app-success-soft); }
 .sm-chip-text, .sm-chip-text.sm-chip-sm { font-size: 28px; letter-spacing: .06em; }
 .sm-wrap { gap: clamp(16px, 2.5vw, 32px); }
 .sm-canvas { border-color: #e4e0eb; background: linear-gradient(155deg, #fff 0%, #fbfaff 100%); box-shadow: 0 12px 30px rgba(44, 35, 67, .08); }
@@ -489,26 +458,19 @@ const SALON_MAP_CSS = `
 .sm-seat { transition: opacity .16s ease; }
 .sm-seat:hover { opacity: .84; }
 .sm-unconfigured .sm-cushion,
-.sm-unconfigured .sm-back { fill: #52525b; stroke: #a1a1aa; stroke-dasharray: 6 5; }
-.sm-unconfigured .sm-bed-body { fill: #52525b; stroke: #a1a1aa; stroke-dasharray: 6 5; }
+.sm-unconfigured .sm-back { fill: var(--salon-seat-unconfigured); stroke: var(--salon-seat-unconfigured); stroke-dasharray: 6 5; }
+.sm-unconfigured .sm-bed-body { fill: var(--salon-seat-unconfigured); stroke: var(--salon-seat-unconfigured); stroke-dasharray: 6 5; }
 .sm-unconfigured .sm-seat-num { fill: #fff; }
-.sm-dot-unconfigured { background: #52525b; border-color: #a1a1aa; }
-.sm-badge-unconfigured { background: #52525b; color: #fff; }
-.sm-unavailable .sm-cushion, .sm-unavailable .sm-bed-body { fill: #52525b; stroke: #3f3f46; }
-.sm-unavailable .sm-back, .sm-unavailable .sm-bed-pillow { fill: #3f3f46; stroke: #27272a; }
+.sm-dot-unconfigured { background: var(--salon-seat-unconfigured); border-color: var(--salon-seat-unconfigured); }
+.sm-badge-unconfigured { background: var(--salon-seat-unconfigured); color: #fff; }
+.sm-unavailable .sm-cushion, .sm-unavailable .sm-bed-body { fill: var(--salon-seat-unavailable); stroke: var(--salon-seat-unavailable); }
+.sm-unavailable .sm-back, .sm-unavailable .sm-bed-pillow { fill: var(--salon-seat-unavailable); stroke: var(--salon-seat-unavailable); }
 .sm-unavailable .sm-seat-num { fill: #fff; }
-.sm-dot-unavailable { background: #52525b; border-color: #3f3f46; }
-.sm-badge-unavailable { background: #52525b; color: #fff; }
-.sm-mirror rect { fill: #dbeafe; stroke: #475569; stroke-width: 3; }
-.sm-mirror line { stroke: #fff; stroke-width: 2; }
-.sm-worktable rect { fill: #d6d3d1; stroke: #57534e; stroke-width: 3; }
-.sm-worktable line { stroke: #78716c; stroke-width: 2; }
-.sm-worktable circle { fill: #44403c; }
-.sm-basin ellipse { fill: #dbeafe; stroke: #475569; stroke-width: 3; }
-.sm-basin .sm-basin-inner { fill: #93c5fd; stroke: #475569; stroke-width: 2; }
-.sm-basin .sm-basin-drain { fill: #334155; }
-.sm-fixture-key { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; border: 2px solid #475569; border-radius: 3px; background: #dbeafe; }
-.sm-fixture-key-table { border-color: #57534e; background: #d6d3d1; }
+.sm-dot-unavailable { background: var(--salon-seat-unavailable); border-color: var(--salon-seat-unavailable); }
+.sm-badge-unavailable { background: var(--salon-seat-unavailable); color: #fff; }
+.sm-mirror rect { fill: var(--app-info-soft); stroke: var(--app-info); stroke-width: 3; }
+.sm-mirror line { stroke: var(--app-surface); stroke-width: 2; }
+.sm-fixture-key { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; border: 2px solid var(--app-info); border-radius: 3px; background: var(--app-info-soft); }
 .sm-area-note { line-height: 1.45; }
 .sm-seat-picker { width: 100%; min-width: 0; }
 .sm-seat-picker .sm-svg { width: 100%; max-width: 520px; max-height: 40dvh; margin: 0 auto; object-fit: contain; }
@@ -516,16 +478,20 @@ const SALON_MAP_CSS = `
 .sm-seat-picker .sm-legend span { display: inline-flex; flex: 1 1 150px; min-width: 0; align-items: flex-start; }
 .sm-seat-picker .sm-dot { flex: 0 0 12px; margin-top: 3px; }
 .sm-unconfigured .sm-cushion,
-.sm-unconfigured .sm-back { fill: #71717a; stroke: #3f3f46; stroke-dasharray: none; }
+.sm-unconfigured .sm-back { fill: var(--salon-seat-unconfigured); stroke: var(--salon-seat-unconfigured); stroke-dasharray: none; }
 .sm-unconfigured .sm-seat-num { fill: #fff; }
 `;
 
 export default function SalonMap({
-  seats = DEMO_SEATS,
+  seats = [],
   onSetStatus,
+  onConfigureSeat,
+  configuringSeatId = null,
 }: {
   seats?: MapSeat[];
   onSetStatus?: (seatId: string, status: 'available' | 'reserved' | 'unavailable') => void;
+  onConfigureSeat?: (layoutId: string) => void;
+  configuringSeatId?: string | null;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -641,7 +607,7 @@ export default function SalonMap({
         </svg>
 
         <div className="sm-legend" aria-label="Legend">
-          <span><i className="sm-dot sm-dot-free" /> Free</span>
+          <span><i className="sm-dot sm-dot-free" /> Available</span>
           <span><i className="sm-dot sm-dot-busy" /> In use</span>
           <span><i className="sm-dot sm-dot-reserved" /> Reserved</span>
           <span><i className="sm-dot sm-dot-unavailable" /> Unavailable</span>
@@ -656,8 +622,6 @@ export default function SalonMap({
         </div>
         <div className="sm-legend sm-legend-areas" aria-label="Salon fixtures">
           <span><i className="sm-fixture-key" /> Styling mirrors</span>
-          <span><i className="sm-fixture-key sm-fixture-key-table" /> Nail tables</span>
-          <span><i className="sm-fixture-key" /> Shampoo basins</span>
         </div>
         <p className="sm-hint">Click a seat to select it · double-click for full details</p>
       </div>
@@ -741,6 +705,18 @@ export default function SalonMap({
                 <dd>{selectedSeat.staff ?? '—'}</dd>
               </dl>
             )}
+            {onConfigureSeat && selectedSeat.status === 'unconfigured' && (
+              <button
+                type="button"
+                disabled={configuringSeatId === selectedId}
+                onClick={() => {
+                  if (selectedId) onConfigureSeat(selectedId);
+                }}
+                className="dashboard-primary-action mt-3 min-h-10 w-full rounded-lg px-3 text-sm font-semibold disabled:opacity-50"
+              >
+                {configuringSeatId === selectedId ? 'Configuring…' : 'Configure this seat'}
+              </button>
+            )}
             {onSetStatus && selectedSeat.resourceId && selectedSeat.status !== 'unconfigured' && (
               <div className="mt-3">
                 <p className="mb-1.5 text-xs font-semibold text-ink/65">Set manual seat status</p>
@@ -758,8 +734,8 @@ export default function SalonMap({
                       onClick={() => onSetStatus(selectedSeat.resourceId!, status)}
                       className={`min-h-9 rounded-md border px-1.5 text-[10px] font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${
                         selectedSeat.manualStatus === status
-                          ? 'border-neutral-900 bg-neutral-900 text-white'
-                          : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-100'
+                          ? 'border-[var(--app-accent)] bg-[var(--app-button)] text-[var(--app-button-text)]'
+                          : 'border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-ink-muted)] hover:bg-[var(--app-accent-soft)]'
                       }`}
                     >
                       {label}

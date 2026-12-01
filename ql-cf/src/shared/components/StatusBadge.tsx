@@ -9,6 +9,7 @@ const STATUS_TONES: Record<string, StatusTone> = {
   live: "success",
   paid: "success",
   success: "success",
+  saved: "success",
   approved: "success",
   enabled: "success",
   online: "success",
@@ -43,6 +44,7 @@ const STATUS_TONES: Record<string, StatusTone> = {
   unpaid: "warning",
   draft: "neutral",
   error: "danger",
+  incomplete: "danger",
 };
 
 function statusToneFor(status: string): StatusTone {

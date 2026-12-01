@@ -3,20 +3,28 @@ import { createHash } from "node:crypto";
 import { getSupabase, getSupabaseAdmin } from "../lib/supabase.js";
 import { computeHybridForecast, persistForecastLog } from "../services/forecast.js";
 import {
+
+  resolveAnalyticsDateRange,
   summarizeQueueWaitAccuracy,
   summarizeServiceDurations,
 } from "../services/forecastAnalytics.js";
+import { trainDemandForecast } from "../services/demandForecast.js";
 import { trainForecastModel, type ForecastTrainingRow } from "../services/forecastTraining.js";
 import { writeAuditLog } from "../lib/auditLog.js";
 import { getCrowdThreshold } from "../services/systemSettings.js";
+import { staffMatchesServicePreference } from "../services/queueRules.js";
 import { getAuthenticatedUser } from "./auth.js";
 
 export const forecastRouter = Router();
 
+function isAnalyticsPeriod(value: string): value is "day" | "week" | "month" | "year" {
+  return ["day", "week", "month", "year"].includes(value);
+}
+
 async function requireForecastAdmin(req: Request, res: Response) {
   const user = await getAuthenticatedUser(req);
   if (!user) {
-    res.status(401).json({ success: false, message: "Sign in to manage forecasting data." });
+    res.status(401).json({ success: false, message: "Log in to manage forecasting data." });
     return null;
   }
   const supabase = getSupabaseAdmin();
@@ -152,7 +160,6 @@ function customerTypeTags(priorityType: string, arrivalType: string) {
 forecastRouter.get("/", async (req, res) => {
   try {
     const crowdThreshold = await getCrowdThreshold();
-    const forecast = await computeHybridForecast(crowdThreshold);
     const todayInManila = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Manila",
       year: "numeric",
@@ -168,6 +175,7 @@ forecastRouter.get("/", async (req, res) => {
       res.status(400).json({ success: false, message: "Choose a valid forecast date." });
       return;
     }
+    const forecast = await computeHybridForecast(crowdThreshold, getSupabaseAdmin(), requestedDate);
     const eventCalendar = await loadForecastEvents(getSupabaseAdmin(), requestedDate);
     const demandMultiplier = Math.max(0.1, Math.min(5, eventCalendar.events.reduce(
       (multiplier, event) => multiplier * Number(event.demand_multiplier),
@@ -180,7 +188,6 @@ forecastRouter.get("/", async (req, res) => {
           hourly: forecast.hourly.map((hour) => ({
             ...hour,
             movingAverage: Math.round(hour.movingAverage * demandMultiplier * 100) / 100,
-            linearRegression: Math.round(hour.linearRegression * demandMultiplier * 100) / 100,
             hybrid: Math.round(hour.hybrid * demandMultiplier * 100) / 100,
           })),
         };
@@ -208,7 +215,7 @@ forecastRouter.get("/analytics", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "Sign in to view analytics." });
+      res.status(401).json({ success: false, message: "Log in to view analytics." });
       return;
     }
 
@@ -242,29 +249,27 @@ forecastRouter.get("/analytics", async (req, res) => {
       return;
     }
     const period = typeof req.query.period === "string" ? req.query.period : "day";
-    if (!["day", "week", "month", "year"].includes(period)) {
+    if (!isAnalyticsPeriod(period)) {
       res.status(400).json({ success: false, message: "Choose day, week, month, or year for the analytics period." });
       return;
     }
 
-    const selectedDay = new Date(`${forecastDate}T00:00:00Z`);
-    const dayOfWeek = (selectedDay.getUTCDay() + 6) % 7;
-    const rangeStart = new Date(selectedDay);
-    if (period === "week") rangeStart.setUTCDate(rangeStart.getUTCDate() - dayOfWeek);
-    if (period === "month") rangeStart.setUTCDate(1);
-    if (period === "year") {
-      rangeStart.setUTCMonth(0, 1);
+    if ((req.query.from !== undefined && typeof req.query.from !== "string")
+      || (req.query.to !== undefined && typeof req.query.to !== "string")) {
+      res.status(400).json({ success: false, message: "Choose a valid analytics date range." });
+      return;
     }
-    const rangeEnd = new Date(rangeStart);
-    if (period === "day") rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 1);
-    if (period === "week") rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 7);
-    if (period === "month") rangeEnd.setUTCMonth(rangeEnd.getUTCMonth() + 1);
-    if (period === "year") rangeEnd.setUTCFullYear(rangeEnd.getUTCFullYear() + 1);
-    const dateString = (date: Date) => date.toISOString().slice(0, 10);
-    const dayStart = new Date(`${dateString(rangeStart)}T00:00:00+08:00`);
-    const dayEnd = new Date(`${dateString(rangeEnd)}T00:00:00+08:00`);
-    const dayStartIso = dayStart.toISOString();
-    const dayEndIso = dayEnd.toISOString();
+    const dateRange = resolveAnalyticsDateRange(
+      period,
+      forecastDate,
+      typeof req.query.from === "string" ? req.query.from : undefined,
+      typeof req.query.to === "string" ? req.query.to : undefined,
+    );
+    if (!dateRange) {
+      res.status(400).json({ success: false, message: "Choose a valid analytics date range." });
+      return;
+    }
+    const { startIso: dayStartIso, endExclusiveIso: dayEndIso } = dateRange;
 
     const crowdThreshold = await getCrowdThreshold();
     const historyFrom = new Date();
@@ -304,7 +309,7 @@ forecastRouter.get("/analytics", async (req, res) => {
           .gte("created_at", dayStartIso)
           .lt("created_at", dayEndIso)
           .limit(5000),
-        computeHybridForecast(crowdThreshold, supabase),
+        computeHybridForecast(crowdThreshold, supabase, forecastDate),
         loadForecastEvents(supabase, forecastDate),
         supabase
           .from("queue_entries")
@@ -328,7 +333,6 @@ forecastRouter.get("/analytics", async (req, res) => {
           hourly: forecast.hourly.map((hour) => ({
             ...hour,
             movingAverage: Math.round(hour.movingAverage * eventMultiplier * 100) / 100,
-            linearRegression: Math.round(hour.linearRegression * eventMultiplier * 100) / 100,
             hybrid: Math.round(hour.hybrid * eventMultiplier * 100) / 100,
           })),
         };
@@ -386,25 +390,28 @@ forecastRouter.get("/analytics", async (req, res) => {
       const month = monthDate.toISOString().slice(0, 7);
       return { month, count: monthlyCounts.get(month) ?? 0 };
     });
-    const xs = monthHistory.map((_, index) => index);
-    const ys = monthHistory.map((month) => month.count);
-    const xMean = xs.reduce((sum, value) => sum + value, 0) / xs.length;
-    const yMean = ys.reduce((sum, value) => sum + value, 0) / ys.length;
-    const denominator = xs.reduce((sum, value) => sum + (value - xMean) ** 2, 0);
-    const slope = denominator === 0
-      ? 0
-      : xs.reduce((sum, value, index) => sum + (value - xMean) * (ys[index] - yMean), 0) / denominator;
-    const intercept = yMean - slope * xMean;
-    const recentAverage = ys.slice(-3).reduce((sum, value) => sum + value, 0) / Math.min(3, ys.length);
+    const recentAverage = monthHistory
+      .slice(-3)
+      .reduce((sum, month) => sum + month.count, 0) / 3;
+    const demandModel = trainDemandForecast(monthlyHistoryRes.data ?? [], forecastDate);
     const monthlyForecast = Array.from({ length: 3 }, (_, index) => {
       const monthDate = new Date(selectedMonth);
       monthDate.setUTCMonth(monthDate.getUTCMonth() + index + 1);
-      const regression = Math.max(0, intercept + slope * (11 + index + 1));
+      const movingAverageForecast = Math.round(recentAverage * 10) / 10;
+      const forecastMonth = monthDate.toISOString().slice(0, 7);
+      const daysInMonth = new Date(Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth() + 1, 0)).getUTCDate();
+      const modelForecast = demandModel.summary.active
+        ? Array.from({ length: daysInMonth }, (_, dayIndex) => {
+          const date = new Date(Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth(), dayIndex + 1))
+            .toISOString()
+            .slice(0, 10);
+          return demandModel.predictForDate(date) ?? 0;
+        }).reduce((sum, count) => sum + count, 0)
+        : movingAverageForecast;
       return {
-        month: monthDate.toISOString().slice(0, 7),
-        movingAverage: Math.round(recentAverage * 10) / 10,
-        linearRegression: Math.round(regression * 10) / 10,
-        hybrid: Math.round((recentAverage * 0.6 + regression * 0.4) * 10) / 10,
+        month: forecastMonth,
+        movingAverage: movingAverageForecast,
+        hybrid: Math.round(modelForecast * 10) / 10,
       };
     });
 
@@ -417,7 +424,7 @@ forecastRouter.get("/analytics", async (req, res) => {
         scheduledToday: appointmentsRes.count ?? 0,
         activeStaff: staffRes.count ?? 0,
       },
-      reportRange: { period, from: dateString(rangeStart), to: dateString(rangeEnd) },
+      reportRange: { period: dateRange.period, from: dateRange.from, to: dateRange.to },
       forecast: adjustedForecast,
       staffingRecommendations,
       averageServiceMinutes: Math.round(averageServiceMinutes * 10) / 10,
@@ -428,9 +435,10 @@ forecastRouter.get("/analytics", async (req, res) => {
         linkedOutcomeCount: waitAccuracy.linkedOutcomeCount,
         waitMeanAbsoluteErrorMinutes: waitAccuracy.waitMeanAbsoluteErrorMinutes,
         noShowBrierScore: null,
+        averagePredictedWaitMinutes: waitAccuracy.averagePredictedWaitMinutes,
         message: waitAccuracy.sampleCount > 0
-          ? `Wait predictions are matched to ${waitAccuracy.sampleCount} completed visits. No-show probability scores remain unavailable because individual no-show probabilities are not generated.`
-          : "No completed visits in this period have both a stored wait prediction and an actual wait yet. Predictions are linked to completed/no-show outcomes when available.",
+          ? `Wait prediction accuracy compares ${waitAccuracy.sampleCount} completed visits with stored wait quotes and observed first-service start times.`
+          : "No completed visits in this period have both a stored wait prediction and an observed first-service start time yet.",
         observedOutcomes: {
           completedCount: waitAccuracy.completedCount,
           noShowCount: waitAccuracy.noShowCount,
@@ -482,6 +490,41 @@ forecastRouter.get("/dataset/status", async (req, res) => {
     res.status(500).json({ success: false, message: error instanceof Error ? error.message : "Unable to load training data status." });
   }
 });
+
+forecastRouter.post("/dataset/clear", async (req, res) => {
+  try {
+    const access = await requireForecastAdmin(req, res);
+    if (!access) return;
+    const { data, error } = await access.supabase.rpc("clear_forecast_training_data");
+    if (error) throw error;
+
+    const result = Array.isArray(data) ? data[0] : data;
+    if (!isRecord(result)) throw new Error("Forecast data reset returned an invalid result.");
+    const deletedCount = Number(result.deleted_count);
+    const deactivatedModelCount = Number(result.deactivated_model_count);
+    if (!Number.isSafeInteger(deletedCount) || deletedCount < 0
+      || !Number.isSafeInteger(deactivatedModelCount) || deactivatedModelCount < 0) {
+      throw new Error("Forecast data reset returned invalid counts.");
+    }
+
+    await writeAuditLog({
+      actorId: access.user.id,
+      action: "forecast.dataset.cleared",
+      entityType: "service_history",
+      entityId: null,
+      summary: `Removed ${deletedCount} forecasting training rows and deactivated ${deactivatedModelCount} trained models.`,
+      metadata: { deletedCount, deactivatedModelCount },
+    });
+    res.json({ success: true, deletedCount, deactivatedModelCount });
+  } catch (error) {
+    console.error("Forecast dataset clear failed:", error);
+    res.status(500).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Unable to clear forecasting training data.",
+    });
+  }
+});
+
 
 forecastRouter.post("/dataset/import", async (req, res) => {
   try {
@@ -619,7 +662,7 @@ forecastRouter.get("/crowd-status", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
-      res.status(401).json({ success: false, message: "Sign in to view queue crowding status." });
+      res.status(401).json({ success: false, message: "Log in to view queue crowding status." });
       return;
     }
     const supabase = getSupabaseAdmin();
@@ -660,7 +703,7 @@ forecastRouter.get("/now-serving", async (req, res) => {
     if (!customerView) {
       const user = await getAuthenticatedUser(req);
       if (!user) {
-        res.status(401).json({ success: false, message: "Sign in to view station queues." });
+        res.status(401).json({ success: false, message: "Log in to view station queues." });
         return;
       }
       const { data: profile, error: profileError } = await supabase
@@ -699,7 +742,7 @@ forecastRouter.get("/now-serving", async (req, res) => {
         .order("label", { ascending: true }),
       supabase
         .from("queue_entries")
-        .select("id, ticket_number, customer_name, position, status, created_at, priority_type, arrival_type, queue_entry_services ( id, status, service_stage, service_started_at, station_id, station_queue_position, customer_service_seat_id, assigned_staff_id, staff_update, started_at, estimated_duration, services ( name, category ) )")
+        .select("id, ticket_number, customer_name, position, status, created_at, priority_type, arrival_type, queue_entry_services ( id, status, service_stage, service_started_at, station_id, station_queue_position, customer_service_seat_id, assigned_staff_id, preferred_staff_id, staff_update, started_at, estimated_duration, services ( name, category ) )")
         .in("status", ["waiting", "in_service"])
         .order("position", { ascending: true, nullsFirst: false }),
       supabase
@@ -792,11 +835,22 @@ forecastRouter.get("/now-serving", async (req, res) => {
     });
 
     const upcoming = (upcomingRes.data ?? []).map(mapQueueEntry);
+    const isGeneralWaitingEntry = (entry: NonNullable<typeof activeStationEntriesRes.data>[number]) => {
+      if (entry.status !== "waiting") return false;
+      const pendingItems = (entry.queue_entry_services ?? []).filter((item) => item.status === "pending");
+      return pendingItems.length > 0 && pendingItems.every((item) =>
+        item.preferred_staff_id === null
+        && item.assigned_staff_id === null
+        && item.station_id === null
+      );
+    };
     const stationBoard = (stationRes.data ?? []).map((station) => {
       const reservations = (activeStationEntriesRes.data ?? []).flatMap((entry) =>
         (entry.queue_entry_services ?? [])
           .filter((item) => {
             if (!["pending", "in_service"].includes(item.status)) return false;
+            if (item.status === "pending" && isGeneralWaitingEntry(entry)) return false;
+            if (!staffMatchesServicePreference(item.preferred_staff_id, station.home_staff_id)) return false;
             if (item.station_id === station.id) return true;
             if (item.station_id !== null || item.status !== "pending") return false;
             const service = Array.isArray(item.services) ? item.services[0] : item.services;
@@ -865,6 +919,34 @@ forecastRouter.get("/now-serving", async (req, res) => {
         )) * 10) / 10,
       };
     });
+    const waitingArea = (activeStationEntriesRes.data ?? []).flatMap((entry) => {
+      if (!isGeneralWaitingEntry(entry)) return [];
+      const item = (entry.queue_entry_services ?? []).find((serviceItem) => serviceItem.status === "pending");
+      if (!item) return [];
+      const service = Array.isArray(item.services) ? item.services[0] : item.services;
+      return [{
+        id: item.id,
+        ticketNumber: entry.ticket_number,
+        customerName: entry.customer_name,
+        customerFirstName: entry.customer_name.trim().split(/\s+/)[0] || "Customer",
+        assignedStaffName: null,
+        serviceSeatLabel: item.customer_service_seat_id
+          ? customerSeatLabels.get(item.customer_service_seat_id) ?? null
+          : null,
+        stationQueuePosition: null,
+        status: item.service_stage,
+        serviceName: service?.name ?? "Service",
+        priorityType: entry.priority_type,
+        arrivalType: entry.arrival_type,
+        customerTypeTags: customerTypeTags(entry.priority_type, entry.arrival_type),
+        staffUpdate: item.staff_update,
+        position: entry.position,
+        startedAt: item.service_started_at,
+        estimatedDuration: Number(item.estimated_duration ?? 0),
+        createdAt: entry.created_at,
+        serviceStartedAt: item.service_started_at,
+      }];
+    });
     const serviceSeatStatuses = new Map<string, "reserved" | "called" | "in_service">();
     for (const entry of activeStationEntriesRes.data ?? []) {
       for (const item of entry.queue_entry_services ?? []) {
@@ -929,6 +1011,7 @@ forecastRouter.get("/now-serving", async (req, res) => {
       nextUp: upcoming[0] ?? null,
       upcoming,
       stationBoard,
+      waitingArea,
       serviceSeats,
       waitingCount: countRes.count ?? 0,
     });

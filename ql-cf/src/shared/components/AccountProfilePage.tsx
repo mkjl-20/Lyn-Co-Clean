@@ -1,27 +1,46 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Camera, KeyRound, Pencil, Save, UserRound } from "lucide-react";
+import { Camera, Check, LogOut, Pencil, UserRound, X } from "lucide-react";
 import { useAuth } from "@/shared/context/useAuth";
 import { StatusBadge } from "./StatusBadge";
 import { BackButton } from "./BackButton";
-import { ProfileEditDialog } from "./ProfileEditDialog";
+import { ProfilePhotoActions } from "./ProfilePhotoActions";
 import { useFeedback } from "./FeedbackContext";
+import { LogoutConfirmationDialog } from "./LogoutConfirmationDialog";
+import { formatStaffRoles } from "@/shared/lib/staffRoles";
+import { PhilippinePhoneInput } from "./PhilippinePhoneInput";
+import { normalizePhilippinePhoneInput } from "@/shared/lib/philippinePhone";
 
 export function AccountProfilePage({
   portalLabel,
   passwordPath,
   backPath,
   settingsPath,
+  quickLinks = [],
+  activityPath,
+  profileKind = "staff",
+  accessTitle = "My tools",
+  wideLayout = false,
+  removeCoverBackground = false,
+  onEditingChange,
 }: {
   portalLabel: string;
   passwordPath: string;
   backPath?: string;
   settingsPath?: string;
+  quickLinks?: { label: string; path: string }[];
+  activityPath?: string;
+  profileKind?: "admin" | "staff";
+  accessTitle?: string;
+  wideLayout?: boolean;
+  removeCoverBackground?: boolean;
+  onEditingChange?: (isEditing: boolean) => void;
 }) {
-  const { currentUser, updateCurrentProfile } = useAuth();
+  const { currentUser, updateCurrentProfile, logout } = useAuth();
   const { confirm } = useFeedback();
   const navigate = useNavigate();
   const [fullName, setFullName] = useState(currentUser?.fullName ?? "");
+  const [contactPhone, setContactPhone] = useState(normalizePhilippinePhoneInput(currentUser?.contactPhone ?? ""));
   const [contactEmail, setContactEmail] = useState(currentUser?.contactEmail ?? "");
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState(currentUser?.avatarUrl ?? "");
@@ -30,22 +49,28 @@ export function AccountProfilePage({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [showLogoutConfirmation, setShowLogoutConfirmation] = useState(false);
+  const [showPhotoActions, setShowPhotoActions] = useState(false);
+
+  useEffect(() => {
+    onEditingChange?.(isEditing);
+  }, [isEditing, onEditingChange]);
+
+  useEffect(() => {
+    if (!avatarPreview.startsWith("blob:")) return;
+    return () => URL.revokeObjectURL(avatarPreview);
+  }, [avatarPreview]);
 
   if (!currentUser) return null;
 
-  const initials = currentUser.fullName
-    .split(/\s+/)
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
+  const staffRoleLabel = currentUser.staffRole ? formatStaffRoles(currentUser.staffRole) : null;
   const roleLabel = currentUser.accountRole === "admin"
-    ? "Administrator"
-    : currentUser.staffRole
-      ? currentUser.staffRole.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
-      : "Staff";
+    ? ["Administrator", staffRoleLabel].filter(Boolean).join(" · ")
+    : staffRoleLabel ?? formatStaffRoles(currentUser.staffRole);
+  const displayAvatarUrl = isEditing ? avatarPreview : currentUser.avatarUrl;
   const hasNameChanged = fullName.trim() !== currentUser.fullName;
   const hasChanges = hasNameChanged
+    || contactPhone !== normalizePhilippinePhoneInput(currentUser.contactPhone)
     || contactEmail.trim().toLowerCase() !== currentUser.contactEmail
     || avatarFile !== null
     || removeAvatar;
@@ -58,8 +83,8 @@ export function AccountProfilePage({
       return;
     }
     if (!await confirm({
-      title: "Save profile changes?",
-      message: "Your name, contact email, and profile photo will be updated.",
+      title: "Save changes?",
+      message: "Update your profile?",
       confirmLabel: "Save changes",
       cancelLabel: "Review changes",
     })) return;
@@ -68,12 +93,13 @@ export function AccountProfilePage({
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      await updateCurrentProfile({ fullName: trimmedName, contactEmail, avatarFile, removeAvatar });
+      const cleanupWarning = await updateCurrentProfile({ fullName: trimmedName, contactPhone, contactEmail, avatarFile, removeAvatar });
       setFullName(trimmedName);
+      setContactPhone(normalizePhilippinePhoneInput(contactPhone));
       setContactEmail(contactEmail.trim().toLowerCase());
       setAvatarFile(null);
       setRemoveAvatar(false);
-      setSuccessMessage("Profile updated.");
+      setSuccessMessage(cleanupWarning ?? "Profile updated.");
       setIsEditing(false);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Unable to update your profile.");
@@ -98,158 +124,267 @@ export function AccountProfilePage({
     setAvatarPreview(URL.createObjectURL(file));
   }
 
+  function beginEdit() {
+    if (!currentUser) return;
+    setFullName(currentUser.fullName);
+    setContactPhone(normalizePhilippinePhoneInput(currentUser.contactPhone));
+    setContactEmail(currentUser.contactEmail);
+    setAvatarFile(null);
+    setAvatarPreview(currentUser.avatarUrl);
+    setRemoveAvatar(false);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setIsEditing(true);
+  }
+
+  function cancelEdit() {
+    if (!currentUser) return;
+    setFullName(currentUser.fullName);
+    setContactPhone(normalizePhilippinePhoneInput(currentUser.contactPhone));
+    setContactEmail(currentUser.contactEmail);
+    setAvatarFile(null);
+    setAvatarPreview(currentUser.avatarUrl);
+    setRemoveAvatar(false);
+    setErrorMessage(null);
+    setIsEditing(false);
+  }
+
+  function handlePhotoChange(file: File) {
+    chooseAvatar(file);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setIsEditing(true);
+  }
+
+  function removeProfilePhoto() {
+    setAvatarFile(null);
+    setAvatarPreview("");
+    setRemoveAvatar(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setIsEditing(true);
+  }
+
+  async function handleLogout() {
+    await logout();
+    navigate("/lyn-co/login", { replace: true });
+  }
+
   return (
     <>
-    <main className="account-profile-content pastel-pink-gradient-page flex min-h-full items-start justify-center px-2 py-2 text-ink sm:px-4 sm:py-3">
-      <div className="mx-auto flex w-full max-w-[390px] flex-col items-start">
-        <section aria-labelledby="account-profile-name" className="w-full overflow-hidden rounded-2xl border border-mist bg-white shadow-[0_18px_50px_rgba(30,35,30,0.1)]">
-          <div className="relative h-20 bg-gradient-to-r from-sage-light via-porcelain to-sage-light sm:h-24">
-            {backPath && <BackButton to={backPath} label="Back to dashboard" className="absolute left-3 top-1.5 z-10 text-ink hover:text-sage-deep sm:left-4 sm:top-2" />}
-            <span className="absolute bottom-0 left-3 z-10 flex h-14 w-14 translate-y-1/2 items-center justify-center overflow-hidden rounded-2xl border-2 border-white bg-sage-deep font-display text-xl font-semibold text-white shadow-sm sm:left-5 sm:h-16 sm:w-16">
-              {currentUser.avatarUrl
-                ? <img src={currentUser.avatarUrl} alt="" className="h-full w-full object-cover" />
-                : initials || <UserRound aria-hidden="true" />}
-            </span>
+    <main className={`account-profile-content pastel-pink-gradient-page flex min-h-full flex-col items-start justify-center px-3 py-4 text-ink sm:px-6 sm:py-6 ${isEditing ? "fixed inset-0 z-[120] overflow-y-auto bg-[var(--app-canvas)]" : ""}`}>
+      {!isEditing && <div aria-hidden="true" className={`mx-auto mb-4 h-11 w-full ${wideLayout ? "max-w-7xl" : "max-w-3xl"}`} />}
+      <div className={`mx-auto grid w-full items-start gap-4 ${wideLayout ? "max-w-7xl grid-cols-1 lg:grid-cols-12" : "max-w-3xl grid-cols-1"}`}>
+        <section
+          aria-labelledby="account-profile-name"
+          role={isEditing ? "dialog" : undefined}
+          aria-modal={isEditing ? true : undefined}
+          className={`w-full overflow-hidden rounded-2xl border border-mist bg-white shadow-[0_18px_50px_rgba(30,35,30,0.1)] ${wideLayout ? "lg:col-span-7" : ""}`}
+        >
+          <div className={`relative h-24 sm:h-32 ${removeCoverBackground ? "bg-transparent" : "bg-gradient-to-r from-[var(--portal-theme-soft)] via-[var(--portal-theme-canvas)] to-[var(--portal-theme-soft)]"}`}>
+            {isEditing ? (
+              <div className="absolute inset-x-3 top-2 z-10 flex items-center justify-between sm:inset-x-5 sm:top-3">
+                <button
+                  type="button"
+                  aria-label="Cancel profile changes"
+                  title="Cancel"
+                  onClick={cancelEdit}
+                  disabled={isSaving}
+                  className="ui-action-danger flex h-10 w-10 items-center justify-center rounded-full bg-white/90 shadow-sm disabled:opacity-50"
+                >
+                  <X size={18} aria-hidden="true" />
+                </button>
+                <span id="account-profile-name" className="rounded-full bg-white/80 px-3 py-1 text-sm font-semibold text-ink">Edit account</span>
+                <button
+                  type="submit"
+                  form="account-profile-edit-form"
+                  aria-label="Save profile changes"
+                  title="Save"
+                  disabled={isSaving || !hasChanges}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--app-accent)] text-white shadow-sm hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Check size={18} aria-hidden="true" />
+                </button>
+              </div>
+            ) : backPath ? (
+              <BackButton to={backPath} label="Back to dashboard" className="absolute left-3 top-2 z-10 text-ink hover:text-sage-deep sm:left-5 sm:top-3" />
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setShowPhotoActions(true)}
+              aria-label="Open profile photo options"
+              className="group absolute bottom-0 left-4 z-10 flex h-[4.5rem] w-[4.5rem] translate-y-1/2 items-center justify-center overflow-hidden rounded-full border-4 border-white bg-[var(--portal-theme-soft)] text-[var(--portal-theme-primary)] shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sage-deep sm:left-7 sm:h-20 sm:w-20"
+            >
+              {displayAvatarUrl
+                ? <img src={displayAvatarUrl} alt="" className="h-full w-full object-cover" />
+                : <UserRound size={36} strokeWidth={1.6} aria-hidden="true" />}
+              <span className="absolute inset-0 flex items-center justify-center bg-ink/35 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                <Camera size={20} aria-hidden="true" />
+              </span>
+            </button>
           </div>
-          <div className="px-3 pb-3 pt-7 sm:px-4 sm:pb-4 sm:pt-8">
-            <div className="flex items-center justify-between gap-2">
-              <h1 id="account-profile-name" className="min-w-0 break-words font-display text-xl font-semibold leading-tight text-ink sm:text-2xl">{currentUser.fullName}</h1>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label="Edit profile information"
-                  title="Edit profile information"
-                  onClick={() => {
-                    setFullName(currentUser.fullName);
-                    setContactEmail(currentUser.contactEmail);
-                    setAvatarFile(null);
-                    setAvatarPreview(currentUser.avatarUrl);
-                    setRemoveAvatar(false);
-                    setErrorMessage(null);
-                    setSuccessMessage(null);
-                    setIsEditing(true);
-                  }}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-mist text-ink/65 transition hover:bg-sage-light hover:text-sage-deep"
-                >
-                  <Pencil size={16} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate(passwordPath)}
-                  aria-label="Change password"
-                  title="Change password"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-mist text-sage-deep transition hover:bg-sage-light"
-                >
-                  <KeyRound size={16} aria-hidden="true" />
-                </button>
+          <div className="px-4 pb-4 pt-12 sm:px-7 sm:pb-6 sm:pt-14">
+            {!isEditing && (
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <h2 id="account-profile-name" className="break-words font-display text-2xl font-semibold leading-tight text-ink sm:text-3xl">{currentUser.fullName}</h2>
+                    <StatusBadge status={currentUser.isActive ? "active" : "inactive"}>
+                      {currentUser.isActive ? "Active" : "Inactive"}
+                    </StatusBadge>
+                  </div>
+                  <p className="mt-1 break-all text-sm text-ink/55">@{currentUser.username}</p>
+                  <span className="mt-3 inline-flex rounded-full bg-[var(--app-accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--app-accent)]">{roleLabel}</span>
+                  <button
+                    type="button"
+                    onClick={beginEdit}
+                    className="mt-2 flex min-h-10 items-center gap-1.5 rounded-lg border border-mist px-3 text-xs font-semibold text-ink/75 transition hover:bg-[var(--app-accent-soft)] hover:text-[var(--app-accent)]"
+                  >
+                    <Pencil size={14} aria-hidden="true" />
+                    Edit profile
+                  </button>
+                </div>
               </div>
-            </div>
-            <p className="mt-1 break-all text-xs text-ink/55 sm:text-sm">@{currentUser.username}</p>
-            {currentUser.contactEmail && <p className="mt-1 break-all text-xs text-ink/55">{currentUser.contactEmail}</p>}
-            <span className="mt-2 inline-flex rounded-full bg-sage-light px-3 py-1 text-xs font-semibold text-sage-deep">{roleLabel}</span>
-            <dl className="mt-3 grid gap-2 border-t border-mist pt-2.5 text-sm sm:grid-cols-2 sm:pt-3">
-              <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
-                <dt className="text-[11px] text-ink/60">Name</dt>
-                <dd className="mt-0.5 break-words font-medium">{currentUser.fullName}</dd>
-              </div>
-              <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
-                <dt className="text-[11px] text-ink/60">Email</dt>
-                <dd className="mt-0.5 break-all font-medium">{currentUser.contactEmail || "Not provided"}</dd>
-              </div>
-              <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
-                <dt className="text-[11px] text-ink/60">Username</dt>
-                <dd className="mt-0.5 break-all font-medium">{currentUser.username}</dd>
-              </div>
-              <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
-                <dt className="text-[11px] text-ink/60">Account status</dt>
-                <dd className="mt-1">
-                  <StatusBadge status={currentUser.isActive ? "active" : "inactive"}>
-                    {currentUser.isActive ? "Active" : "Inactive"}
-                  </StatusBadge>
-                </dd>
-              </div>
-            </dl>
-            <p className="mt-3 text-xs text-ink/55">{portalLabel}</p>
-            {settingsPath && (
-              <Link to={settingsPath} className="mt-3 flex min-h-10 items-center justify-between rounded-lg border border-mist px-3 text-sm font-semibold text-sage-deep transition hover:bg-sage-light">
-                <span>System settings</span>
-                <span aria-hidden="true">›</span>
-              </Link>
+            )}
+            {isEditing ? (
+              <form id="account-profile-edit-form" onSubmit={(event) => void handleSubmit(event)} className="mt-5 space-y-3">
+                {errorMessage && <p role="alert" className="dashboard-error-message">{errorMessage}</p>}
+                <label className="block text-xs font-semibold text-ink/70">
+                  Full name
+                  <input
+                    required
+                    maxLength={100}
+                    value={fullName}
+                    onChange={(event) => setFullName(event.target.value)}
+                    className="dashboard-filter-control mt-1.5 w-full text-sm"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-ink/70">
+                  Contact phone <span className="font-normal text-ink/50">Optional</span>
+                  <PhilippinePhoneInput
+                    value={contactPhone}
+                    onChange={setContactPhone}
+                    className="mt-1.5"
+                  />
+                  <span className="mt-1 block font-normal text-ink/50">Contact only; not used for login or SMS.</span>
+                </label>
+                <label className="block text-xs font-semibold text-ink/70">
+                  Alternate contact email <span className="font-normal text-ink/50">Optional</span>
+                  <input
+                    type="email"
+                    maxLength={254}
+                    value={contactEmail}
+                    onChange={(event) => setContactEmail(event.target.value)}
+                    className="dashboard-filter-control mt-1.5 w-full text-sm"
+                  />
+                </label>
+              </form>
+            ) : (
+              <>
+                <nav aria-label="Profile sections" className="mt-5 flex gap-1 overflow-x-auto text-sm">
+                  <a href="#account-overview" className="shrink-0 rounded-lg bg-[var(--app-surface-soft)] px-3 py-2 font-semibold text-[var(--app-ink)]">Overview</a>
+                  <a href="#account-access" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Access</a>
+                  {activityPath && <a href="#account-activity" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Activity</a>}
+                  <a href="#account-settings" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Settings</a>
+                </nav>
+                <dl className="mt-4 grid gap-3 border-t border-mist pt-4 text-sm sm:grid-cols-2">
+                  <div id="account-overview" className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                    <dt className="text-[11px] text-ink/60">Name</dt>
+                    <dd className="mt-0.5 break-words font-medium">{currentUser.fullName}</dd>
+                  </div>
+                  <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                    <dt className="text-[11px] text-ink/60">Username</dt>
+                    <dd className="mt-0.5 break-all font-medium">{currentUser.username}</dd>
+                  </div>
+                  <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                    <dt className="text-[11px] text-ink/60">Account email</dt>
+                    <dd className="mt-0.5 break-all font-medium">{currentUser.email || "Unavailable"}</dd>
+                  </div>
+                  <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                    <dt className="text-[11px] text-ink/60">Contact phone</dt>
+                    <dd className="mt-0.5 break-all font-medium">{currentUser.contactPhone || "Not added"}</dd>
+                  </div>
+                </dl>
+                {currentUser.contactEmail && (
+                  <div className="mt-2 rounded-lg bg-[var(--app-canvas)] px-3 py-2 text-sm">
+                    <p className="text-[11px] text-ink/60">Alternate contact email</p>
+                    <p className="mt-0.5 break-all font-medium">{currentUser.contactEmail}</p>
+                  </div>
+                )}
+                <section id="account-settings" aria-labelledby="account-settings-title" className="mt-3 rounded-lg border border-mist bg-[var(--app-canvas)] p-3">
+                  <h2 id="account-settings-title" className="text-sm font-semibold">System settings</h2>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    <Link to={passwordPath} className="flex min-h-11 items-center justify-between rounded-lg border border-mist bg-[var(--app-surface)] px-3 text-sm font-semibold text-ink/70 transition hover:bg-[var(--app-surface-soft)] hover:text-ink">
+                      <span>Change password</span>
+                      <span aria-hidden="true">›</span>
+                    </Link>
+                    {settingsPath && (
+                      <Link to={settingsPath} className="flex min-h-10 items-center justify-between rounded-lg border border-mist bg-[var(--app-surface)] px-3 text-sm font-semibold text-sage-deep transition hover:bg-sage-light">
+                        <span>Settings &amp; branding</span>
+                        <span aria-hidden="true">›</span>
+                      </Link>
+                    )}
+                  </div>
+                </section>
+              </>
             )}
             {successMessage && <p role="status" className="mt-3 rounded-lg bg-success-soft px-3 py-2 text-sm text-success">{successMessage}</p>}
+            {!isEditing && <p className="mt-3 text-center text-xs text-ink/55">{portalLabel}</p>}
           </div>
         </section>
+        {!isEditing && quickLinks.length > 0 && (
+          <section id="account-access" aria-labelledby="account-access-title" className={`w-full rounded-2xl border border-mist bg-white p-4 shadow-sm sm:p-6 ${wideLayout ? "lg:col-span-5" : ""}`}>
+            <h2 id="account-access-title" className="font-display text-lg font-semibold text-ink">{accessTitle}</h2>
+            <p className="mt-1 text-sm text-ink/60">
+              {profileKind === "admin"
+                ? "Open the main tools for running the salon."
+                : "Jump to the work information you use most."}
+            </p>
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              {quickLinks.map((item) => (
+                <Link key={item.path} to={item.path} className="flex min-h-12 items-center justify-between gap-2 rounded-lg border border-mist px-4 text-sm font-semibold text-ink/75 transition hover:bg-[var(--app-accent-soft)] hover:text-[var(--app-accent)]">
+                  <span className="min-w-0 truncate">{item.label}</span>
+                  <span aria-hidden="true">›</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
+        {!isEditing && activityPath && (
+          <section id="account-activity" aria-labelledby="account-activity-title" className={`w-full rounded-2xl border border-mist bg-white p-4 shadow-sm sm:p-6 ${wideLayout ? "lg:col-span-7" : ""}`}>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 id="account-activity-title" className="font-display text-lg font-semibold text-ink">My recent activity</h2>
+                <p className="mt-1 text-sm text-ink/60">Review the latest administrator actions in the audit log.</p>
+              </div>
+              <Link to={activityPath} className="shrink-0 rounded-full bg-[var(--app-accent-soft)] px-4 py-2 text-xs font-semibold text-[var(--app-accent)] hover:opacity-80">View log</Link>
+            </div>
+          </section>
+        )}
+        {!isEditing && <button
+          type="button"
+          onClick={() => setShowLogoutConfirmation(true)}
+          className={`portal-account-signout inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border bg-[var(--app-surface)] px-3 text-sm font-semibold transition ${wideLayout ? "lg:col-span-5" : ""}`}
+        >
+          <LogOut size={15} aria-hidden="true" />
+          Log out
+        </button>}
       </div>
     </main>
-    {isEditing && (
-      <ProfileEditDialog
-        title="Edit profile information"
-        description="Add an optional contact email and profile photo."
-        onClose={() => setIsEditing(false)}
-      >
-        <form onSubmit={(event) => void handleSubmit(event)} className="mt-4 max-h-[70dvh] space-y-3 overflow-y-auto">
-          {errorMessage && <p role="alert" className="dashboard-error-message">{errorMessage}</p>}
-          <div className="flex items-center gap-3">
-            <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-sage-light text-sage-deep">
-              {avatarPreview ? <img src={avatarPreview} alt="Profile preview" className="h-full w-full object-cover" /> : <UserRound size={24} aria-hidden="true" />}
-            </span>
-            <div className="min-w-0">
-              <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-lg border border-mist px-3 text-xs font-semibold text-ink/75 hover:bg-porcelain">
-                <Camera size={15} aria-hidden="true" />
-                Change photo
-                <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => chooseAvatar(event.target.files?.[0])} />
-              </label>
-              {(avatarPreview || avatarFile) && (
-                <button type="button" onClick={() => { setAvatarFile(null); setAvatarPreview(""); setRemoveAvatar(true); }} className="ml-2 text-xs font-semibold text-clay underline">
-                  Remove
-                </button>
-              )}
-              <p className="mt-1 text-[11px] text-ink/50">Optional · JPG, PNG, or WebP · up to 2 MB</p>
-            </div>
-          </div>
-          <label className="block text-xs font-semibold text-ink/70">
-            Full name
-            <input
-              required
-              maxLength={100}
-              value={fullName}
-              onChange={(event) => setFullName(event.target.value)}
-              className="dashboard-filter-control mt-1.5 w-full text-sm"
-            />
-          </label>
-          <label className="block text-xs font-semibold text-ink/70">
-            Contact email <span className="font-normal text-ink/50">Optional</span>
-            <input
-              type="email"
-              maxLength={254}
-              value={contactEmail}
-              onChange={(event) => setContactEmail(event.target.value)}
-              className="dashboard-filter-control mt-1.5 w-full text-sm"
-            />
-          </label>
-          <label className="block text-xs font-semibold text-ink/70">
-            Username
-            <input
-              value={currentUser.username}
-              readOnly
-              className="dashboard-filter-control mt-1.5 w-full bg-porcelain text-sm text-ink/60"
-            />
-          </label>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setIsEditing(false)} className="form-cancel-action min-h-10 rounded-lg px-4 text-sm font-semibold">
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving || !hasChanges}
-              className="dashboard-primary-action inline-flex min-h-10 items-center gap-2 rounded-lg px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Save size={15} aria-hidden="true" />
-              {isSaving ? "Saving…" : "Save changes"}
-            </button>
-          </div>
-        </form>
-      </ProfileEditDialog>
+    {showPhotoActions && (
+      <ProfilePhotoActions
+        photoUrl={displayAvatarUrl}
+        onChangePhoto={handlePhotoChange}
+        onRemovePhoto={removeProfilePhoto}
+        onClose={() => setShowPhotoActions(false)}
+        variant="dialog"
+      />
+    )}
+    {showLogoutConfirmation && (
+      <LogoutConfirmationDialog
+        onCancel={() => setShowLogoutConfirmation(false)}
+        onConfirm={handleLogout}
+      />
     )}
     </>
   );

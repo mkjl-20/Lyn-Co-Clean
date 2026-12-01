@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bell, Coffee, Play } from "lucide-react";
 import { useAuth } from "@/shared/context/useAuth";
-import { BackButton } from "@/shared/components/BackButton";
 import { PhilippinePhoneInput } from "@/shared/components/PhilippinePhoneInput";
 import { StatusBadge } from "@/shared/components/StatusBadge";
 import { QueueProgress } from "@/shared/components/QueueProgress";
 import { formatTicketNumber } from "@/shared/lib/ticketNumber";
+import { hasStaffRole } from "@/shared/lib/staffRoles";
 import {
   completeServiceItem,
   callStaffServiceItem,
   fetchAvailableStations,
   fetchServiceSeatOptions,
+  serviceLaneForCategory,
   type QueueEntryRow,
   type QueueEntryServiceItem,
   type AvailableStation,
@@ -19,10 +20,10 @@ import {
   startStaffServiceItem,
   fetchStaffQueue,
   fetchQueueReferencePhoto,
-  fetchQueueNoShowRisks,
   subscribeToQueueChanges,
   fetchQueueAddOnServices,
   addServiceToQueue,
+  updateServiceProgress,
   cancelStaffQueueEntry,
   addManualQueueEntry,
   type QueueAddOnService,
@@ -34,13 +35,16 @@ import {
   respondToStaffRebalanceRequest,
   type StaffRebalanceRequest,
   type StaffAvailability,
+  type QueueSmsResult,
 } from "../../../../admin/features/queue/services/queueAdminService";
 import { ServiceSeatMapPicker } from "../../../../admin/features/queue/components/SalonMap";
 import { useSalonHours } from "@/shared/hooks/useSalonHours";
 import { formatSalonTime, isAppointmentWithinSalonHours } from "@/shared/lib/salonHours";
+import { useFeedback } from "@/shared/components/FeedbackContext";
 
 export default function StaffQueuePage() {
   const { currentUser } = useAuth();
+  const { notify } = useFeedback();
   const { salonHours, salonHoursError } = useSalonHours();
   const [entries, setEntries] = useState<QueueEntryRow[]>([]);
   const [queueSearch, setQueueSearch] = useState("");
@@ -64,6 +68,8 @@ export default function StaffQueuePage() {
   const [starting, setStarting] = useState(false);
   const [calling, setCalling] = useState(false);
   const [completingItemId, setCompletingItemId] = useState<string | null>(null);
+  const [customerUpdateDrafts, setCustomerUpdateDrafts] = useState<Record<string, string>>({});
+  const [updatingCustomerItemId, setUpdatingCustomerItemId] = useState<string | null>(null);
   const [addOnServices, setAddOnServices] = useState<QueueAddOnService[]>([]);
   const [selectedAddOnByEntry, setSelectedAddOnByEntry] = useState<Record<string, string>>({});
   const [addingServiceEntryId, setAddingServiceEntryId] = useState<string | null>(null);
@@ -81,27 +87,23 @@ export default function StaffQueuePage() {
   const [manualAppointmentAt, setManualAppointmentAt] = useState("");
   const [manualPrivacyConsent, setManualPrivacyConsent] = useState(false);
   const [isSavingWalkIn, setIsSavingWalkIn] = useState(false);
-  const noShowRisksRef = useRef(new Map<string, string>());
   const staffId = currentUser?.id;
-  const isReceptionist = currentUser?.staffRole === "receptionist";
+  const isReceptionist = hasStaffRole(currentUser?.staffRole, "receptionist");
 
   const loadQueue = useCallback(async () => {
     if (!staffId) return;
 
     try {
       const queueEntries = await fetchStaffQueue(staffId, isReceptionist);
-      setEntries(queueEntries.map((entry) => ({
-        ...entry,
-        noShowRiskReason: noShowRisksRef.current.get(entry.id) ?? null,
-      })));
+      setEntries(queueEntries);
       setErrorMessage(null);
       setIsLoading(false);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Failed to load queue.");
+      notify("error", error instanceof Error ? error.message : "Failed to load queue.");
     } finally {
       setIsLoading(false);
     }
-  }, [staffId, isReceptionist]);
+  }, [staffId, isReceptionist, notify]);
 
   useEffect(() => {
     let active = true;
@@ -111,34 +113,22 @@ export default function StaffQueuePage() {
           if (active) setCrowdStatus(crowd);
         })
         .catch((error: unknown) => {
-          if (active) setErrorMessage(error instanceof Error ? error.message : "Unable to load queue crowd status.");
+          if (active) notify("error", error instanceof Error ? error.message : "Unable to load queue crowd status.");
         });
       void fetchStaffAvailability()
         .then((availability) => {
           if (active) setStaffAvailability(availability);
         })
         .catch((error: unknown) => {
-          if (active) setErrorMessage(error instanceof Error ? error.message : "Unable to load your availability.");
+          if (active) notify("error", error instanceof Error ? error.message : "Unable to load your availability.");
         });
       void fetchStaffRebalanceRequests()
         .then((requests) => {
           if (active) setRebalanceRequests(requests);
         })
         .catch((error: unknown) => {
-          if (active) setErrorMessage(error instanceof Error ? error.message : "Unable to load workload requests.");
+          if (active) notify("error", error instanceof Error ? error.message : "Unable to load workload requests.");
         });
-      try {
-        const risks = await fetchQueueNoShowRisks();
-        if (!active) return;
-        const riskByEntry = new Map(risks.map((risk) => [risk.entryId, risk.reason]));
-        noShowRisksRef.current = riskByEntry;
-        setEntries((current) => current.map((entry) => ({
-          ...entry,
-          noShowRiskReason: riskByEntry.get(entry.id) ?? null,
-        })));
-      } catch (error) {
-        if (active) setErrorMessage(error instanceof Error ? error.message : "Unable to load queue risk alerts.");
-      }
     };
     void refreshQueueExtras();
     const timer = window.setInterval(() => void refreshQueueExtras(), 60_000);
@@ -146,7 +136,7 @@ export default function StaffQueuePage() {
       active = false;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [notify]);
 
   async function handleToggleAvailability() {
     setIsUpdatingAvailability(true);
@@ -155,7 +145,7 @@ export default function StaffQueuePage() {
       const nextStatus = staffAvailability === "available" ? "on_break" : "available";
       setStaffAvailability(await updateStaffAvailability(nextStatus));
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to update your availability.");
+      notify("error", error instanceof Error ? error.message : "Unable to update your availability.");
     } finally {
       setIsUpdatingAvailability(false);
     }
@@ -170,7 +160,7 @@ export default function StaffQueuePage() {
       setErrorMessage(null);
       await loadQueue();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to respond to workload request.");
+      notify("error", error instanceof Error ? error.message : "Unable to respond to workload request.");
     } finally {
       setRespondingToRebalanceId(null);
     }
@@ -178,11 +168,11 @@ export default function StaffQueuePage() {
 
   useEffect(() => {
     // Load initial queue data and subscribe to external realtime updates.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadQueue();
+    const initialLoad = window.setTimeout(() => void loadQueue(), 0);
     const unsubscribe = subscribeToQueueChanges(loadQueue);
     const timer = window.setInterval(() => void loadQueue(), 15_000);
     return () => {
+      window.clearTimeout(initialLoad);
       window.clearInterval(timer);
       unsubscribe();
     };
@@ -191,19 +181,45 @@ export default function StaffQueuePage() {
   useEffect(() => {
     void fetchQueueAddOnServices()
       .then(setAddOnServices)
-      .catch((error: unknown) => setErrorMessage(error instanceof Error ? error.message : "Unable to load services."));
-  }, []);
+      .catch((error: unknown) => notify("error", error instanceof Error ? error.message : "Unable to load services."));
+  }, [notify]);
 
   async function handleComplete(itemId: string) {
     setCompletingItemId(itemId);
     setErrorMessage(null);
     try {
-      await completeServiceItem(itemId);
+      const sms = await completeServiceItem(itemId);
+      notify("success", `Service completed. ${getCustomerSmsOutcome(sms)}`);
       await loadQueue();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Failed to complete service.");
+      notify("error", error instanceof Error ? error.message : "Failed to complete service.");
     } finally {
       setCompletingItemId(null);
+    }
+  }
+
+  function getCustomerSmsOutcome(sms: QueueSmsResult | null) {
+    if (sms?.sent) return "SMS sent to the customer.";
+    if (sms?.queued) return "Customer SMS queued for delivery.";
+    if (sms?.reason === "guest_no_phone") return "No customer phone number is on file; the update remains visible on the queue ticket.";
+    if (sms?.reason === "gateway_not_configured") return "SMS was not sent because the gateway is not configured; the update remains visible on the queue ticket.";
+    if (sms?.reason === "outbox_unavailable") return "SMS could not be queued because the SMS outbox migration is missing.";
+    return "SMS delivery was not confirmed; check the API SMS configuration and logs.";
+  }
+
+  async function handleUpdateCustomer(itemId: string) {
+    const message = (customerUpdateDrafts[itemId] ?? "").trim();
+    if (!message) return;
+    setUpdatingCustomerItemId(itemId);
+    try {
+      const sms = await updateServiceProgress(itemId, message);
+      setCustomerUpdateDrafts((current) => ({ ...current, [itemId]: "" }));
+      notify("success", `Customer update saved to their ticket. ${getCustomerSmsOutcome(sms)}`);
+      await loadQueue();
+    } catch (error) {
+      notify("error", error instanceof Error ? error.message : "Unable to update the customer.");
+    } finally {
+      setUpdatingCustomerItemId(null);
     }
   }
 
@@ -217,7 +233,7 @@ export default function StaffQueuePage() {
       setSelectedAddOnByEntry((current) => ({ ...current, [entryId]: "" }));
       await loadQueue();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to add service.");
+      notify("error", error instanceof Error ? error.message : "Unable to add service.");
     } finally {
       setAddingServiceEntryId(null);
     }
@@ -234,7 +250,7 @@ export default function StaffQueuePage() {
       setCancellationReason("");
       await loadQueue();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to cancel queue visit.");
+      notify("error", error instanceof Error ? error.message : "Unable to cancel queue visit.");
     } finally {
       setIsCancellingEntry(false);
     }
@@ -246,7 +262,7 @@ export default function StaffQueuePage() {
     try {
       setReferencePhoto(await fetchQueueReferencePhoto(entryId));
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to open the reference photo.");
+      notify("error", error instanceof Error ? error.message : "Unable to open the reference photo.");
     } finally {
       setLoadingReferencePhotoId(null);
     }
@@ -286,7 +302,7 @@ export default function StaffQueuePage() {
       setIsAddingWalkIn(false);
       await loadQueue();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to add walk-in.");
+      notify("error", error instanceof Error ? error.message : "Unable to add walk-in.");
     } finally {
       setIsSavingWalkIn(false);
     }
@@ -298,7 +314,7 @@ export default function StaffQueuePage() {
       return;
     }
     if (!currentUser) {
-      setErrorMessage("Your staff session is unavailable. Please sign in again.");
+      setErrorMessage("Your staff session is unavailable. Please log in again.");
       return;
     }
 
@@ -307,17 +323,38 @@ export default function StaffQueuePage() {
     setSelectedServiceSeatId("");
     setStationsLoading(true);
     try {
-      const serviceSeats = await fetchServiceSeatOptions(item.category, item.id);
-      setServiceSeatOptions(serviceSeats);
-      const availableSeats = serviceSeats.filter((seat) =>
+      const [stations, serviceSeats] = await Promise.all([
+        fetchAvailableStations(item.category, currentUser.id, item.id),
+        fetchServiceSeatOptions(item.category, item.id),
+      ]);
+      setAvailableStations(stations);
+      const station = stations.find((candidate) => candidate.id === item.stationId) ?? stations[0];
+      if (!station) {
+        setCallingItemId(null);
+        setErrorMessage("No free station matches this service right now.");
+        return;
+      }
+      setSelectedStationId(station.id);
+      const sharedHairSeat = serviceLaneForCategory(item.category) === "nails"
+        ? serviceSeats.find((seat) => seat.sharedWithVisit && serviceLaneForCategory(seat.category) === "hair")
+        : undefined;
+      const seatOptions = station.defaultCustomerServiceSeatId && !sharedHairSeat
+        ? serviceSeats.filter((seat) => seat.id === station.defaultCustomerServiceSeatId)
+        : serviceSeats;
+      setServiceSeatOptions(seatOptions);
+      const availableSeats = seatOptions.filter((seat) =>
         seat.isEligible && (seat.status === "free" || seat.sharedWithVisit)
       );
       setAvailableServiceSeats(availableSeats);
       const assignedSeat = availableSeats.find((seat) => seat.id === item.customerServiceSeatId);
-      const serviceSeat = assignedSeat ?? (availableSeats.length === 1 ? availableSeats[0] : null);
-      if (availableSeats.length === 0) {
+      const serviceSeat = sharedHairSeat ?? (station.defaultCustomerServiceSeatId
+        ? availableSeats.find((seat) => seat.id === station.defaultCustomerServiceSeatId)
+        : assignedSeat ?? (availableSeats.length === 1 ? availableSeats[0] : null));
+      if (!serviceSeat) {
         setCallingItemId(null);
-        setErrorMessage("No free service chair matches this service right now.");
+        setErrorMessage(station.defaultCustomerServiceSeatId
+          ? "Your fixed service seat is occupied. The system will call the customer when it is free."
+          : "No free service chair matches this service right now.");
       } else {
         setSelectedServiceSeatId(serviceSeat?.id ?? "");
       }
@@ -325,7 +362,7 @@ export default function StaffQueuePage() {
       setCallingItemId(null);
       setServiceSeatOptions([]);
       setAvailableServiceSeats([]);
-      setErrorMessage(error instanceof Error ? error.message : "Failed to load service chairs.");
+      notify("error", error instanceof Error ? error.message : "Failed to load service chairs.");
     } finally {
       setStationsLoading(false);
     }
@@ -340,12 +377,17 @@ export default function StaffQueuePage() {
     setCalling(true);
     setErrorMessage(null);
     try {
-      await callStaffServiceItem(itemId, { customerServiceSeatId: selectedServiceSeatId });
+      const sms = await callStaffServiceItem(itemId, {
+        customerServiceSeatId: selectedServiceSeatId,
+        stationId: selectedStationId,
+        staffId: currentUser.id,
+      });
+      notify("success", `Customer called. ${getCustomerSmsOutcome(sms)}`);
       setCallingItemId(null);
       setSelectedServiceSeatId("");
       await loadQueue();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Failed to call the customer.");
+      notify("error", error instanceof Error ? error.message : "Failed to call the customer.");
     } finally {
       setCalling(false);
     }
@@ -357,7 +399,7 @@ export default function StaffQueuePage() {
       return;
     }
     if (!currentUser) {
-      setErrorMessage("Your staff session is unavailable. Please sign in again.");
+      setErrorMessage("Your staff session is unavailable. Please log in again.");
       return;
     }
     if (item.customerStage !== "called" || !item.customerServiceSeatId) {
@@ -376,18 +418,27 @@ export default function StaffQueuePage() {
         fetchServiceSeatOptions(item.category, item.id),
       ]);
       setAvailableStations(stations);
-      setServiceSeatOptions(serviceSeats);
-      const availableSeats = serviceSeats.filter((seat) =>
+      const reservedStation = stations.find((candidate) => candidate.id === item.stationId);
+      const station = reservedStation ?? stations[0];
+      const sharedHairSeat = serviceLaneForCategory(item.category) === "nails"
+        ? serviceSeats.find((seat) => seat.sharedWithVisit && serviceLaneForCategory(seat.category) === "hair")
+        : undefined;
+      const seatOptions = station?.defaultCustomerServiceSeatId && !sharedHairSeat
+        ? serviceSeats.filter((seat) => seat.id === station.defaultCustomerServiceSeatId)
+        : serviceSeats;
+      setServiceSeatOptions(seatOptions);
+      const availableSeats = seatOptions.filter((seat) =>
         seat.isEligible && (seat.status === "free" || seat.sharedWithVisit)
       );
       setAvailableServiceSeats(availableSeats);
-      const reservedStation = stations.find((station) => station.id === item.stationId);
-      const station = reservedStation ?? (stations.length === 1 ? stations[0] : null);
-      const serviceSeat = availableSeats.find((seat) => seat.id === item.customerServiceSeatId);
+      const selectedSeatId = sharedHairSeat?.id ?? station?.defaultCustomerServiceSeatId ?? item.customerServiceSeatId;
+      const serviceSeat = availableSeats.find((seat) => seat.id === selectedSeatId);
       if (stations.length === 0 || !serviceSeat) {
         setStartingItemId(null);
         if (stations.length === 0) {
           setErrorMessage("No free station matches this service right now.");
+        } else if (station?.defaultCustomerServiceSeatId) {
+          setErrorMessage("The fixed service seat is no longer available. Restore it before starting this service.");
         } else if (availableSeats.length > 0) {
           setCallingItemId(item.id);
           setSelectedServiceSeatId(availableSeats.length === 1 ? availableSeats[0].id : "");
@@ -396,14 +447,26 @@ export default function StaffQueuePage() {
           setErrorMessage("The called chair is no longer available, and no free service chair matches this service.");
         }
       } else {
-        setSelectedStationId(station?.id ?? "");
-        setSelectedServiceSeatId(serviceSeat.id);
+        setStarting(true);
+        try {
+          const sms = await startStaffServiceItem(item.id, station?.id ?? "", serviceSeat.id);
+          notify("success", `Service started. ${getCustomerSmsOutcome(sms)}`);
+          setStartingItemId(null);
+          setSelectedStationId("");
+          setSelectedServiceSeatId("");
+          await loadQueue();
+        } catch (error) {
+          setStartingItemId(null);
+          notify("error", error instanceof Error ? error.message : "Failed to start this service.");
+        } finally {
+          setStarting(false);
+        }
       }
     } catch (error) {
       setStartingItemId(null);
       setServiceSeatOptions([]);
       setAvailableServiceSeats([]);
-      setErrorMessage(error instanceof Error ? error.message : "Failed to load stations and service chairs.");
+      notify("error", error instanceof Error ? error.message : "Failed to load stations and service chairs.");
     } finally {
       setStationsLoading(false);
     }
@@ -422,13 +485,14 @@ export default function StaffQueuePage() {
     setStarting(true);
     setErrorMessage(null);
     try {
-      await startStaffServiceItem(itemId, selectedStationId, selectedServiceSeatId);
+      const sms = await startStaffServiceItem(itemId, selectedStationId, selectedServiceSeatId);
+      notify("success", `Service started. ${getCustomerSmsOutcome(sms)}`);
       setStartingItemId(null);
       setSelectedStationId("");
       setSelectedServiceSeatId("");
       await loadQueue();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Failed to start this service.");
+      notify("error", error instanceof Error ? error.message : "Failed to start this service.");
     } finally {
       setStarting(false);
     }
@@ -442,7 +506,7 @@ export default function StaffQueuePage() {
     const query = queueSearch.trim().toLowerCase();
     const matchesSearch = !query
       || `${entry.customerName} ${entry.contactNumber} ${entry.ticketNumber} ${item.name}`.toLowerCase().includes(query);
-    const matchesStatus = queueFilter === "all" || item.status === queueFilter;
+    const matchesStatus = queueFilter === "all" || entry.status === queueFilter;
     return matchesSearch && matchesStatus;
   });
   const waitingVisits = entries.filter((entry) => entry.status === "waiting").length;
@@ -450,17 +514,21 @@ export default function StaffQueuePage() {
   const assignedServices = entries.reduce((count, entry) =>
     count + entry.services.filter((item) => item.canStaffHandle && item.status === "pending").length, 0
   );
-  const notificationCount = rebalanceRequests.length + entries.filter((entry) => entry.noShowRiskReason).length;
+  const notificationCount = rebalanceRequests.length;
 
   return (
-    <div className="pastel-pink-gradient-page min-h-screen text-ink">
-      <header className="sticky top-0 z-40 border-b border-[var(--app-border)] bg-white/70 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <BackButton to="/lyn-co/staff" label="Back to staff dashboard" />
-            <h1 className="ui-section-title">{isReceptionist ? "Queue Desk" : "My Queue"}</h1>
+    <div className="staff-queue-page pastel-pink-gradient-page min-h-full text-ink">
+      <header className="mx-auto max-w-[1600px] px-4 pt-5 sm:px-6 lg:px-8 lg:pt-7">
+        <div className="flex min-h-16 flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-3 sm:px-5">
+          <div className="flex items-center">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--app-ink-muted)]">
+                {isReceptionist ? "Reception desk" : "Staff workspace"}
+              </p>
+              <h1 className="text-lg font-semibold leading-tight text-[var(--app-ink)] sm:text-xl">{isReceptionist ? "Queue desk" : "My queue"}</h1>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <div className="relative">
               <button
                 type="button"
@@ -468,11 +536,11 @@ export default function StaffQueuePage() {
                 aria-haspopup="dialog"
                 aria-expanded={isNotificationsOpen}
                 onClick={() => setIsNotificationsOpen((open) => !open)}
-                className="relative inline-flex h-11 w-11 items-center justify-center rounded-lg border border-mist bg-white text-ink/70 transition hover:bg-porcelain focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sage-deep"
+                className="relative inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-ink-muted)] transition hover:bg-[var(--app-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)]"
               >
                 <Bell size={18} aria-hidden="true" />
                 {notificationCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-clay px-1 text-[10px] font-bold text-white" aria-hidden="true">
+                  <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--app-accent)] px-1 text-[10px] font-bold text-white" aria-hidden="true">
                     {notificationCount > 9 ? "9+" : notificationCount}
                   </span>
                 )}
@@ -481,27 +549,17 @@ export default function StaffQueuePage() {
                 <section
                   role="dialog"
                   aria-label="Staff notifications"
-                  className="absolute right-0 top-12 z-50 max-h-[min(70dvh,28rem)] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-mist bg-white p-4 text-ink shadow-xl"
+                  className="absolute right-0 top-12 z-50 max-h-[min(70dvh,28rem)] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 text-[var(--app-ink)] shadow-xl"
                 >
                   <h2 className="text-sm font-semibold">Notifications</h2>
                   {notificationCount === 0 ? (
-                    <p className="mt-2 text-xs leading-5 text-ink/60">You’re all caught up. Queue alerts and workload requests will appear here.</p>
+                    <p className="mt-2 text-xs leading-5 text-[var(--app-ink-muted)]">You’re all caught up. Workload requests will appear here.</p>
                   ) : (
                     <ul className="mt-3 space-y-2">
-                      {entries.filter((entry) => entry.noShowRiskReason).map((entry) => (
-                        <li key={`risk-${entry.id}`} className="rounded-lg border border-clay/20 bg-red-50 p-3">
-                          <p className="text-xs font-semibold text-ink">
-                            No-show risk · Ticket {formatTicketNumber(entry.ticketNumber)}
-                          </p>
-                          <p className="mt-1 text-xs leading-5 text-ink/70">
-                            {entry.customerName}: {entry.noShowRiskReason}
-                          </p>
-                        </li>
-                      ))}
                       {rebalanceRequests.map((request) => (
-                        <li key={`rebalance-${request.id}`} className="rounded-lg border border-sage/25 bg-sage-light/40 p-3">
-                          <p className="text-xs font-semibold text-ink">Workload request · Ticket {formatTicketNumber(request.ticketNumber)}</p>
-                          <p className="mt-1 text-xs leading-5 text-ink/70">
+                        <li key={`rebalance-${request.id}`} className="rounded-lg border border-[var(--app-border)] bg-[var(--app-surface-soft)] p-3">
+                          <p className="text-xs font-semibold text-[var(--app-ink)]">Workload request · Ticket {formatTicketNumber(request.ticketNumber)}</p>
+                          <p className="mt-1 text-xs leading-5 text-[var(--app-ink-muted)]">
                             {request.requestedByName} requested that you take {request.serviceName} for {request.customerName}.
                           </p>
                         </li>
@@ -515,10 +573,10 @@ export default function StaffQueuePage() {
               type="button"
               onClick={() => void handleToggleAvailability()}
               disabled={isUpdatingAvailability}
-              className={`inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-sm font-bold shadow-sm transition hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sage-deep disabled:cursor-not-allowed disabled:opacity-50 ${
+              className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-4 text-sm font-semibold transition hover:bg-[var(--app-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] disabled:cursor-not-allowed disabled:opacity-50 ${
                 staffAvailability === "available"
-                  ? "border border-gold/40 bg-gold-light text-ink"
-                  : "bg-sage-deep text-white"
+                  ? "border-[var(--app-border)] bg-[var(--app-surface)] text-[var(--app-ink)]"
+                  : "border-[var(--app-ink)] bg-[var(--app-ink)] text-[var(--app-surface)]"
               }`}
             >
               {staffAvailability === "available" ? <Coffee size={17} aria-hidden="true" /> : <Play size={17} aria-hidden="true" />}
@@ -528,7 +586,7 @@ export default function StaffQueuePage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6 lg:px-8 lg:py-6">
         {staffAvailability === "on_break" && (
           <p role="status" className="mb-4 rounded-lg border border-gold/30 bg-gold-light px-4 py-3 text-sm text-ink/75">
             You are on break. New services are paused; you can finish a service already in progress.
@@ -642,13 +700,13 @@ export default function StaffQueuePage() {
           </p>
         )}
 
-        <section aria-label="Queue summary" className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <section aria-label="Queue summary" className="staff-queue-summary mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
           {[
             { label: "Waiting visits", value: waitingVisits },
             { label: "In service", value: inServiceVisits },
             { label: isReceptionist ? "Queue entries" : "Services for you", value: isReceptionist ? entries.length : assignedServices },
           ].map((stat) => (
-            <div key={stat.label} className="rounded-xl border border-mist bg-white p-3 shadow-sm sm:p-4">
+            <div key={stat.label} className="staff-queue-metric rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 sm:p-4">
               <p className="ui-metadata font-semibold">{stat.label}</p>
               <p className="mt-1 font-display text-2xl font-semibold text-ink">{stat.value}</p>
             </div>
@@ -688,26 +746,43 @@ export default function StaffQueuePage() {
           <ul className="space-y-3">
             {visibleServiceItems.map(({ entry, item }) => {
               const isFirstVisibleItem = visibleServiceItems.find(({ entry: candidate }) => candidate.id === entry.id)?.item.id === item.id;
-              const serviceQueueLabel = item.status === "pending" && entry.status === "in_service"
-                ? "Up next"
+              const activeServices = entry.services.filter((service) => service.status === "in_service");
+              const activeHairService = activeServices.find((service) => serviceLaneForCategory(service.category) === "hair");
+              const canOverlapWithHair = activeServices.length === 1
+                && Boolean(activeHairService?.customerServiceSeatId)
+                && activeHairService?.assignedStaffId !== currentUser?.id
+                && serviceLaneForCategory(item.category) === "nails";
+              const hairServiceWaiting = serviceLaneForCategory(item.category) === "nails"
+                && entry.services.some((service) =>
+                  service.status === "pending" && serviceLaneForCategory(service.category) === "hair"
+                );
+              const canStartNow = activeServices.length === 0
+                ? !hairServiceWaiting
+                : canOverlapWithHair;
+              const serviceQueueLabel = item.status === "pending" && canOverlapWithHair
+                ? item.customerStage === "called" ? "Called · ready to overlap" : "Ready to call alongside hair service"
+                : item.status === "pending" && entry.status === "in_service"
+                  ? "Up next"
                 : item.status === "pending"
                   ? item.customerStage === "called" ? "Called" : "Waiting"
                   : item.status === "in_service" ? "In service"
                     : item.status === "completed" ? "Completed" : "Cancelled";
               return (
-              <li key={item.id} className="rounded-xl border border-mist bg-white p-4 shadow-sm sm:p-5">
+              <li key={item.id} className="staff-queue-card rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 sm:p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-base font-semibold text-ink">{item.name}</p>
                     <p className="mt-1 text-sm text-ink/60">Ticket {formatTicketNumber(entry.ticketNumber)} · {entry.customerName}</p>
-                    <p className="text-sm text-ink/55">{entry.status === "waiting" ? `Queue position ${entry.position ?? "—"}` : "Visit in progress"} · {entry.contactNumber}</p>
+                    <p className="text-sm text-ink/55">
+                      Queue status: {entry.status === "waiting" ? `Waiting · position ${entry.position ?? "—"}` : "In service"} · {entry.contactNumber}
+                    </p>
+                    {(entry.priorityType === "senior" || entry.priorityType === "pwd") && (
+                      <p className="mt-1 text-xs font-semibold text-gold">Self-reported priority: check a valid ID in person. The system does not verify documents.</p>
+                    )}
                     {item.preferredStaffId && (
                       <p className="mt-1 text-sm font-medium text-ink/65">
                         Customer requested {item.preferredStaffId === currentUser?.id ? "you" : "another stylist"}
                       </p>
-                    )}
-                    {entry.noShowRiskReason && (
-                      <p className="mt-1 text-sm font-medium text-clay">No-show risk: {entry.noShowRiskReason}</p>
                     )}
                     {isFirstVisibleItem && (entry.additionalNotes || entry.referencePhotoPath) && (
                       <div className="mt-2 rounded-lg bg-porcelain/70 p-3">
@@ -761,7 +836,10 @@ export default function StaffQueuePage() {
                         onClick={() => void (item.customerStage === "called" && item.customerServiceSeatId
                           ? handleOpenAccept(item)
                           : handleOpenCall(item))}
-                        disabled={startingItemId === item.id || callingItemId === item.id || staffAvailability === "on_break"}
+                        disabled={startingItemId === item.id || callingItemId === item.id || staffAvailability === "on_break" || !canStartNow}
+                        title={!canStartNow && hairServiceWaiting
+                          ? "Start the hair service first; the foot/nail service can overlap after the customer is seated."
+                          : undefined}
                         className="ui-button-primary disabled:opacity-50"
                       >
                         {callingItemId === item.id ? "Calling..." : startingItemId === item.id
@@ -770,6 +848,15 @@ export default function StaffQueuePage() {
                             ? "Start service"
                             : "Call customer"}
                       </button>
+                    )}
+                    {item.status === "pending" && !canStartNow && serviceLaneForCategory(item.category) === "nails" && (
+                      <p className="w-full text-xs text-ink/55">
+                        {activeHairService?.assignedStaffId === currentUser?.id
+                          ? "A different qualified staff member must handle the foot/nail service while hair work is in progress."
+                          : hairServiceWaiting
+                            ? "Start the hair service first; this foot/nail service can then use the same hair chair."
+                            : "Finish the current service before starting another."}
+                      </p>
                     )}
                     {item.status === "in_service" && item.assignedStaffId === currentUser?.id && (
                       <button
@@ -782,6 +869,38 @@ export default function StaffQueuePage() {
                       </button>
                     )}
                   </div>
+                  {item.status === "in_service" && item.assignedStaffId === currentUser?.id && (
+                    <form
+                      className="mt-3 flex flex-wrap gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void handleUpdateCustomer(item.id);
+                      }}
+                    >
+                      <label className="sr-only" htmlFor={`customer-update-${item.id}`}>
+                        Update {entry.customerName} about their service
+                      </label>
+                      <input
+                        id={`customer-update-${item.id}`}
+                        type="text"
+                        maxLength={160}
+                        value={customerUpdateDrafts[item.id] ?? ""}
+                        onChange={(event) => setCustomerUpdateDrafts((current) => ({
+                          ...current,
+                          [item.id]: event.target.value,
+                        }))}
+                        placeholder="Send a short customer update…"
+                        className="dashboard-filter-control min-w-0 flex-1 outline-none focus:border-sage"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!customerUpdateDrafts[item.id]?.trim() || updatingCustomerItemId === item.id}
+                        className="dashboard-primary-action min-h-10 rounded-md px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {updatingCustomerItemId === item.id ? "Sending…" : "Update customer"}
+                      </button>
+                    </form>
+                  )}
                 </div>
                 {isFirstVisibleItem && (entry.status === "waiting" || entry.status === "in_service") && (
                   <div className="mt-4 flex flex-wrap gap-2 border-t border-mist pt-3">
@@ -820,7 +939,7 @@ export default function StaffQueuePage() {
                         });
                         setCancellationReason("");
                       }}
-                      className="min-h-10 rounded-md border border-clay/40 px-4 text-sm font-semibold text-clay transition-colors hover:bg-clay-light"
+                      className="ui-action-cancel min-h-10 rounded-md border px-4 text-sm font-semibold transition-colors"
                     >
                       Cancel visit
                     </button>

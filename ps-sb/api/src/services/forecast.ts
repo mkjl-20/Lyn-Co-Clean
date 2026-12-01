@@ -2,24 +2,27 @@ import { getSupabase, getSupabaseAdmin } from "../lib/supabase.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { serviceLane } from "./queueRules.js";
 import { loadUnavailableStaffIds } from "./staffAvailability.js";
-import { aggregateHourlyDemand } from "./forecastAnalytics.js";
+import { trainDemandForecast, type DemandTrainingSummary } from "./demandForecast.js";
 import { isMlrModel, predictForecastWait, type MlrModel } from "./forecastTraining.js";
+import {
+  estimateWaitFromWorkload,
+  resolveServiceDurationFallback,
+} from "./ewt.js";
+import { hasStaffRole, staffHasServiceLane } from "./staffRoles.js";
 
 type ForecastSource = "supabase_rpc" | "application_fallback" | "mlr_model";
 
 export interface HourlyForecast {
   hour: number;
   movingAverage: number;
-  linearRegression: number;
   hybrid: number;
 }
 
 export interface HybridForecast {
-  method: "hybrid_ma_linear_regression";
+  method: "hybrid_ma_mlr";
   source: ForecastSource;
   hourly: HourlyForecast[];
-  slope: number;
-  intercept: number;
+  demandModel: DemandTrainingSummary;
   ewtMinutes: number;
   waitingCount: number;
   remainingMinutes: number;
@@ -27,20 +30,14 @@ export interface HybridForecast {
   crowdAlert: boolean;
 }
 
-// Fixed staff_role -> service lane mapping.
-// Replaces the old staff_role_catalog table lookup now that roles are
-// a plain enum again (hairstylist, nail_technician, receptionist).
-const STAFF_ROLE_LANES: Record<string, string> = {
-  hairstylist: "hair",
-  nail_technician: "nails",
-  manicurist: "nails",
-  pedicurist: "nails",
-  receptionist: "other",
-};
-
 function round(value: number, digits = 2) {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
+}
+
+function nonNegativeMinutes(value: unknown): number | null {
+  const minutes = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(minutes) && minutes >= 0 ? minutes : null;
 }
 
 let lastMlrWarning: string | null = null;
@@ -79,20 +76,6 @@ async function loadActiveMlrModel(): Promise<{ model: MlrModel } | null> {
   return { model: data.model };
 }
 
-export function linearRegression(xs: number[], ys: number[]) {
-  const n = xs.length;
-  if (n < 2) return { slope: 0, intercept: ys[0] ?? 0 };
-  const sx = xs.reduce((a, b) => a + b, 0);
-  const sy = ys.reduce((a, b) => a + b, 0);
-  const sxy = xs.reduce((a, x, i) => a + x * ys[i], 0);
-  const sxx = xs.reduce((a, x) => a + x * x, 0);
-  const denom = n * sxx - sx * sx;
-  if (denom === 0) return { slope: 0, intercept: sy / n };
-  const slope = (n * sxy - sx * sy) / denom;
-  const intercept = sy / n - slope * (sx / n);
-  return { slope, intercept };
-}
-
 export function movingAverage(values: number[], window: number) {
   const safeWindow = Math.max(1, Math.floor(window));
   return values.map((_, index) => {
@@ -102,31 +85,70 @@ export function movingAverage(values: number[], window: number) {
   });
 }
 
-function emptyHourly(slope: number, intercept: number): HourlyForecast[] {
+function emptyHourly(): HourlyForecast[] {
   return Array.from({ length: 11 }, (_, i) => {
     const hour = 9 + i;
-    const lr = intercept + slope * hour;
     return {
       hour,
       movingAverage: 0,
-      linearRegression: round(lr),
-      hybrid: round(Math.max(0, lr * 0.4)),
+      hybrid: 0,
     };
   });
 }
 
+function summarizeQueueWideWorkload(
+  queueRows: { estimated_duration: number | null; status: string }[],
+  staffRows: { id: string }[],
+  unavailableStaffIds: Set<string>,
+  mlrWaitMinutes: number | null = null,
+) {
+  const remainingMinutes = queueRows.reduce(
+    (sum, row) => sum + resolveServiceDurationFallback(row.estimated_duration, null),
+    0,
+  );
+  const waitingCount = queueRows.filter((row) => row.status === "waiting").length;
+  const activeStaff = staffRows.filter((staff) => !unavailableStaffIds.has(staff.id)).length;
+  return {
+    remainingMinutes,
+    waitingCount,
+    activeStaff,
+    ewtMinutes: round(
+      estimateWaitFromWorkload(remainingMinutes, activeStaff, mlrWaitMinutes),
+      1,
+    ),
+  };
+}
+
+async function loadQueueWideWorkload(supabase: SupabaseClient, unavailableStaffIds: Set<string>) {
+  const [queueRes, staffRes] = await Promise.all([
+    supabase
+      .from("queue_entries")
+      .select("estimated_duration, status")
+      .in("status", ["waiting", "in_service"]),
+    supabase
+      .from("profiles")
+      .select("id")
+      .eq("account_role", "staff")
+      .eq("is_active", true),
+  ]);
+  if (queueRes.error) throw new Error(queueRes.error.message);
+  if (staffRes.error) throw new Error(staffRes.error.message);
+  return summarizeQueueWideWorkload(queueRes.data ?? [], staffRes.data ?? [], unavailableStaffIds);
+}
+
 async function computeLocalForecast(
   crowdThreshold: number,
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  forecastDate: string,
 ): Promise<HybridForecast> {
-  const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+  const forecastDayStart = new Date(`${forecastDate}T00:00:00+08:00`);
+  const since = new Date(forecastDayStart.getTime() - 90 * 24 * 60 * 60 * 1000).toISOString();
 
-  const [historyRes, waitingRes, staffRes, availability] = await Promise.all([
+  const [historyRes, waitingRes, staffRes, availability, activeModel] = await Promise.all([
     supabase
       .from("queue_entries")
       .select("created_at, estimated_duration, status")
-      .gte("created_at", since)
-      .neq("status", "cancelled"),
+      .gte("created_at", since),
     supabase
       .from("queue_entries")
       .select("estimated_duration, status")
@@ -137,93 +159,89 @@ async function computeLocalForecast(
       .eq("account_role", "staff")
       .eq("is_active", true),
     loadUnavailableStaffIds(getSupabaseAdmin()),
+    loadActiveMlrModel(),
   ]);
 
   if (historyRes.error) throw new Error(historyRes.error.message);
   if (waitingRes.error) throw new Error(waitingRes.error.message);
   if (staffRes.error) throw new Error(staffRes.error.message);
 
-  const hourlyDemand = aggregateHourlyDemand(historyRes.data ?? [], new Date());
-  const { slope, intercept } = linearRegression(
-    hourlyDemand.map(({ hour }) => hour),
-    hourlyDemand.map(({ average }) => average),
-  );
+  const demandForecast = trainDemandForecast(historyRes.data ?? [], forecastDate);
 
-  const hourly = Array.from({ length: 11 }, (_, i) => {
-    const hour = 9 + i;
-    const ma = hourlyDemand[hour]?.movingAverage ?? 0;
-    const lr = intercept + slope * hour;
-    const hybrid = 0.6 * ma + 0.4 * Math.max(0, lr);
-    return {
-      hour,
-      movingAverage: round(ma),
-      linearRegression: round(Math.max(0, lr)),
-      hybrid: round(Math.max(0, hybrid)),
-    };
-  });
-
+  const waitingCount = (waitingRes.data ?? []).filter((row) => row.status === "waiting").length;
   const remainingMinutes = (waitingRes.data ?? []).reduce(
     (sum, row) => sum + Number(row.estimated_duration || 0),
-    0
+    0,
   );
-  const waitingCount = (waitingRes.data ?? []).filter((row) => row.status === "waiting").length;
-  const activeStaff = (staffRes.data ?? []).filter((staff) => !availability.staffIds.has(staff.id)).length;
-  const ewtMinutes = round(remainingMinutes / Math.max(activeStaff, 1), 1);
+  const mlrWaitMinutes = activeModel
+    ? predictForecastWait(activeModel.model, {
+      ma5: waitingCount > 0 ? remainingMinutes / waitingCount : 30,
+      queue_length: waitingCount,
+      arrival_rate: 0,
+      hour_of_day: Number(new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Manila",
+        hour: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date())),
+      walk_in: 1,
+    })
+    : null;
+
+  const queueWorkload = summarizeQueueWideWorkload(
+    waitingRes.data ?? [],
+    staffRes.data ?? [],
+    availability.staffIds,
+    mlrWaitMinutes,
+  );
 
   return {
-    method: "hybrid_ma_linear_regression",
-    source: "application_fallback",
-    hourly,
-    slope: round(slope, 4),
-    intercept: round(intercept, 4),
-    ewtMinutes,
-    waitingCount,
-    remainingMinutes,
-    activeStaff,
-    crowdAlert: waitingCount >= crowdThreshold,
+    method: "hybrid_ma_mlr",
+    source: activeModel ? "mlr_model" : "application_fallback",
+    hourly: demandForecast.hourly,
+    demandModel: demandForecast.summary,
+    ...queueWorkload,
+    crowdAlert: queueWorkload.waitingCount >= crowdThreshold,
   };
 }
 
 export async function computeHybridForecast(
   crowdThreshold: number,
-  supabase: SupabaseClient = getSupabase()
+  supabase: SupabaseClient = getSupabase(),
+  forecastDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date()),
 ): Promise<HybridForecast> {
-  const availability = await loadUnavailableStaffIds(getSupabaseAdmin());
-  if (availability.staffIds.size > 0) {
-    return computeLocalForecast(crowdThreshold, supabase);
-  }
-
-  const rpc = await supabase.rpc("compute_hybrid_forecast", { p_window: 7 });
-
-  if (!rpc.error && rpc.data) {
-    const data = rpc.data as Omit<HybridForecast, "source" | "crowdAlert">;
-    return {
-      ...data,
-      method: "hybrid_ma_linear_regression",
-      source: "supabase_rpc",
-      crowdAlert: (data.waitingCount ?? 0) >= crowdThreshold,
-      hourly: data.hourly?.length ? data.hourly : emptyHourly(data.slope, data.intercept),
-    };
-  }
-
-  return computeLocalForecast(crowdThreshold, supabase);
+  // Use the application implementation for the separate demand and wait models,
+  // rather than a database RPC formula that may still use simple linear regression.
+  return computeLocalForecast(crowdThreshold, supabase, forecastDate);
 }
 
-export async function estimateEntryWait(entryId: string, crowdThreshold: number) {
-  const supabase = getSupabase();
+type EntryWaitEstimate = {
+  ewtMinutes: number | null;
+  source: "application_fallback" | "mlr_model" | "unavailable";
+  peopleAhead?: number;
+};
+
+const entryWaitCache = new Map<string, { expiresAt: number; value: EntryWaitEstimate }>();
+
+export async function estimateEntryWait(entryId: string) {
+  const cached = entryWaitCache.get(entryId);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const value = await estimateEntryWaitUncached(entryId);
+  entryWaitCache.set(entryId, { expiresAt: Date.now() + 5_000, value });
+  return value;
+}
+
+async function estimateEntryWaitUncached(entryId: string) {
+  const supabase = getSupabaseAdmin();
   const [activeModel, availability] = await Promise.all([
     loadActiveMlrModel(),
     loadUnavailableStaffIds(getSupabaseAdmin()),
   ]);
-  const rpc = !activeModel && availability.staffIds.size === 0
-    ? await supabase.rpc("estimate_entry_wait", { p_entry_id: entryId })
-    : null;
-  if (rpc && !rpc.error && rpc.data != null) {
-    return {
-      ewtMinutes: Number(rpc.data),
-      source: "supabase_rpc" as const,
-    };
-  }
 
   const { data: target, error: targetError } = await supabase
     .from("queue_entries")
@@ -233,12 +251,12 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
 
   if (targetError) throw new Error(targetError.message);
   if (!target) throw new Error("Queue entry not found.");
-  if (target.status !== "waiting" || target.position == null) {
+  if (target.status !== "waiting") {
     return { ewtMinutes: 0, source: "application_fallback" as const };
   }
 
   // NOTE: staff_role_catalog is no longer queried here.
-  // Role -> lane mapping now comes from the fixed STAFF_ROLE_LANES map above.
+  // Staff role tags determine which service lanes contribute capacity.
   const [entriesRes, serviceItemsRes, historyRes, staffRes, stationsRes, arrivalRateRes] = await Promise.all([
     supabase
       .from("queue_entries")
@@ -246,7 +264,7 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
       .in("status", ["waiting", "in_service"]),
     supabase
       .from("queue_entry_services")
-      .select("queue_entry_id, service_id, estimated_duration, status, started_at, preferred_staff_id, services ( name, category )")
+      .select("queue_entry_id, service_id, estimated_duration, status, started_at, preferred_staff_id, services ( name, category, duration_minutes )")
       .in("status", ["pending", "in_service"]),
     supabase
       .from("queue_entry_services")
@@ -264,7 +282,8 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
     supabase
       .from("stations")
       .select("category")
-      .eq("is_active", true),
+      .eq("is_active", true)
+      .eq("is_out_of_service", false),
     activeModel
       ? supabase
         .from("queue_entries")
@@ -306,7 +325,7 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
       serviceId: item.service_id,
       category: service.category,
       preferredStaffId: item.preferred_staff_id,
-      fallbackMinutes: Number(item.estimated_duration || 0),
+      fallbackMinutes: resolveServiceDurationFallback(item.estimated_duration, service.duration_minutes),
     });
   }
 
@@ -314,8 +333,11 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
   for (const item of serviceItemsRes.data ?? []) {
     const parent = activeEntries.get(item.queue_entry_id);
     if (!parent) continue;
-    const isAhead = parent.status === "in_service"
-      || (parent.status === "waiting" && parent.position !== null && parent.position < target.position);
+    const isAhead = item.queue_entry_id !== target.id
+      && (parent.status === "in_service"
+        || (parent.status === "waiting"
+          && (target.position === null
+            || (parent.position !== null && parent.position < target.position))));
     if (!isAhead) continue;
 
     const service = Array.isArray(item.services) ? item.services[0] : item.services;
@@ -323,9 +345,11 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
     if (!targetLanes.has(lane)) continue;
 
     const history = historyByService.get(item.service_id) ?? [];
-    const serviceMinutes = estimateFromServiceHistory(history, Number(item.estimated_duration || 0));
-    const elapsedMinutes = item.status === "in_service" && item.started_at
-      ? Math.max(0, (Date.now() - Date.parse(item.started_at)) / 60_000)
+    const fallbackMinutes = resolveServiceDurationFallback(item.estimated_duration, service?.duration_minutes);
+    const serviceMinutes = estimateFromServiceHistory(history, fallbackMinutes);
+    const startedAt = item.started_at ? Date.parse(item.started_at) : Number.NaN;
+    const elapsedMinutes = item.status === "in_service" && Number.isFinite(startedAt)
+      ? Math.max(0, (Date.now() - startedAt) / 60_000)
       : 0;
     laneWorkload.set(lane, (laneWorkload.get(lane) ?? 0) + Math.max(0, serviceMinutes - elapsedMinutes));
   }
@@ -335,18 +359,27 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
     const eligibleLane = serviceLane(category);
     const eligibleStaff = (staffRes.data ?? []).filter(
       (member) => !availability.staffIds.has(member.id)
-        && STAFF_ROLE_LANES[member.staff_role ?? ""] === eligibleLane
+        && staffHasServiceLane(member.staff_role, eligibleLane)
     ).length;
     const activeStations = (stationsRes.data ?? []).filter((station) => serviceLane(station.category) === lane).length;
+    if (eligibleStaff === 0) {
+      return { ewtMinutes: null, source: "unavailable" as const, peopleAhead: 0 };
+    }
     const capacity = Math.max(1, Math.min(
       Math.max(eligibleStaff, 1),
       activeStations > 0 ? activeStations : Math.max(eligibleStaff, 1)
     ));
-    ewtMinutes = Math.max(ewtMinutes, (laneWorkload.get(lane) ?? 0) / capacity);
+    ewtMinutes = Math.max(
+      ewtMinutes,
+      estimateWaitFromWorkload(laneWorkload.get(lane) ?? 0, capacity),
+    );
   }
 
-  const peopleAhead = [...activeEntries.values()].filter(
-    (entry) => entry.status === "waiting" && entry.position !== null && entry.position < target.position!
+  const peopleAhead = [...activeEntries.values()].filter((entry) =>
+    entry.id !== target.id
+    && entry.status === "waiting"
+    && (target.position === null
+      || (entry.position !== null && entry.position < target.position))
   ).length;
   const modelPredictions = activeModel
     ? targetServices.map((service) => {
@@ -367,14 +400,209 @@ export async function estimateEntryWait(entryId: string, crowdThreshold: number)
         stylist_request: Number(Boolean(service.preferredStaffId || target.preferred_staff_id)),
         walk_in: Number(target.arrival_type === "walk_in"),
       });
-    })
+    }).map(nonNegativeMinutes).filter((minutes): minutes is number => minutes !== null)
     : [];
   const mlrWait = modelPredictions.length ? Math.max(...modelPredictions) : null;
+  const estimate = estimateWaitFromWorkload(ewtMinutes, 1, mlrWait);
+  const ewtMinutesResult = nonNegativeMinutes(estimate);
 
   return {
-    ewtMinutes: round(mlrWait === null ? ewtMinutes : (ewtMinutes + mlrWait) / 2, 1),
-    source: mlrWait === null ? "application_fallback" as const : "mlr_model" as const,
+    ewtMinutes: ewtMinutesResult === null ? null : round(ewtMinutesResult, 1),
+    source: ewtMinutesResult === null
+      ? "unavailable" as const
+      : mlrWait === null ? "application_fallback" as const : "mlr_model" as const,
     peopleAhead,
+  };
+}
+
+export class WaitQuoteInputError extends Error {}
+
+export async function estimateQueueWaitQuote(
+  requestedServices: { serviceId: string; preferredStaffId: string | null }[],
+  arrivalType: "walk_in" | "appointment",
+) {
+  const supabase = getSupabaseAdmin();
+  const [activeModel, availability] = await Promise.all([
+    loadActiveMlrModel(),
+    loadUnavailableStaffIds(getSupabaseAdmin()),
+  ]);
+  const serviceIds = [...new Set(requestedServices.map(({ serviceId }) => serviceId))];
+  const [
+    targetServicesRes,
+    entriesRes,
+    serviceItemsRes,
+    historyRes,
+    staffRes,
+    stationsRes,
+    arrivalRateRes,
+  ] = await Promise.all([
+    supabase
+      .from("services")
+      .select("id, category, duration_minutes, is_visible, is_available")
+      .in("id", serviceIds),
+    supabase
+      .from("queue_entries")
+      .select("id, status, position, arrival_type, preferred_staff_id")
+      .in("status", ["waiting", "in_service"]),
+    supabase
+      .from("queue_entry_services")
+      .select("queue_entry_id, service_id, estimated_duration, status, started_at, preferred_staff_id, assigned_staff_id, services ( name, category, duration_minutes )")
+      .in("status", ["pending", "in_service"]),
+    supabase
+      .from("queue_entry_services")
+      .select("service_id, started_at, completed_at")
+      .eq("status", "completed")
+      .not("started_at", "is", null)
+      .not("completed_at", "is", null)
+      .order("completed_at", { ascending: false })
+      .limit(5000),
+    supabase
+      .from("profiles")
+      .select("id, account_role, staff_role")
+      .in("account_role", ["staff", "admin"])
+      .eq("is_active", true),
+    supabase
+      .from("stations")
+      .select("category")
+      .eq("is_active", true)
+      .eq("is_out_of_service", false),
+    activeModel
+      ? supabase
+        .from("queue_entries")
+        .select("id", { count: "exact", head: true })
+        .gte("created_at", new Date(Date.now() - 60 * 60 * 1000).toISOString())
+        .neq("status", "cancelled")
+      : Promise.resolve({ data: null, error: null, count: null }),
+  ]);
+
+  for (const result of [targetServicesRes, entriesRes, serviceItemsRes, historyRes, staffRes, stationsRes, arrivalRateRes]) {
+    if (result.error) throw new Error(result.error.message);
+  }
+
+  const servicesById = new Map((targetServicesRes.data ?? []).map((service) => [service.id, service]));
+  const targetServices = requestedServices.map((requested) => {
+    const service = servicesById.get(requested.serviceId);
+    if (!service || !service.is_visible || !service.is_available) {
+      throw new WaitQuoteInputError("One or more selected services are no longer available.");
+    }
+    return {
+      serviceId: service.id,
+      category: service.category ?? "",
+      preferredStaffId: requested.preferredStaffId,
+      fallbackMinutes: nonNegativeMinutes(service.duration_minutes) ?? 0,
+    };
+  });
+  const targetLanes = new Map(targetServices.map((service) => [
+    serviceLane(service.category),
+    service.category,
+  ]));
+  const activeEntries = new Map((entriesRes.data ?? []).map((entry) => [entry.id, entry]));
+  const historyByService = new Map<string, number[]>();
+  for (const row of historyRes.data ?? []) {
+    if (!row.service_id || !row.started_at || !row.completed_at) continue;
+    const minutes = (Date.parse(row.completed_at) - Date.parse(row.started_at)) / 60_000;
+    if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 720) continue;
+    const values = historyByService.get(row.service_id) ?? [];
+    values.push(minutes);
+    historyByService.set(row.service_id, values);
+  }
+  for (const history of historyByService.values()) history.reverse();
+
+  const laneWorkload = new Map<string, number>();
+  const unassignedLaneWorkload = new Map<string, number>();
+  const laneStaffWorkload = new Map<string, number>();
+  for (const item of serviceItemsRes.data ?? []) {
+    const parent = activeEntries.get(item.queue_entry_id);
+    if (!parent || !["waiting", "in_service"].includes(parent.status)) continue;
+
+    const service = Array.isArray(item.services) ? item.services[0] : item.services;
+    const lane = serviceLane(service?.category);
+    if (!targetLanes.has(lane)) continue;
+
+    const history = historyByService.get(item.service_id) ?? [];
+    const fallbackMinutes = resolveServiceDurationFallback(item.estimated_duration, service?.duration_minutes);
+    const serviceMinutes = estimateFromServiceHistory(history, fallbackMinutes);
+    const startedAt = item.started_at ? Date.parse(item.started_at) : Number.NaN;
+    const elapsedMinutes = item.status === "in_service" && Number.isFinite(startedAt)
+      ? Math.max(0, (Date.now() - startedAt) / 60_000)
+      : 0;
+    const remainingMinutes = Math.max(0, serviceMinutes - elapsedMinutes);
+    laneWorkload.set(lane, (laneWorkload.get(lane) ?? 0) + remainingMinutes);
+    const responsibleStaffId = item.assigned_staff_id ?? item.preferred_staff_id;
+    if (responsibleStaffId) {
+      const key = `${lane}:${responsibleStaffId}`;
+      laneStaffWorkload.set(key, (laneStaffWorkload.get(key) ?? 0) + remainingMinutes);
+    } else {
+      unassignedLaneWorkload.set(lane, (unassignedLaneWorkload.get(lane) ?? 0) + remainingMinutes);
+    }
+  }
+
+  let ewtMinutes = 0;
+  const staffById = new Map((staffRes.data ?? []).map((staff) => [staff.id, staff]));
+  for (const service of targetServices) {
+    const lane = serviceLane(service.category);
+    const category = service.category;
+    const eligibleLane = serviceLane(category);
+    const eligibleStaff = (staffRes.data ?? []).filter(
+      (member) => !availability.staffIds.has(member.id)
+        && (member.account_role === "staff" || hasStaffRole(member.staff_role, "hairstylist"))
+        && staffHasServiceLane(member.staff_role, eligibleLane)
+    ).length;
+    const activeStations = (stationsRes.data ?? []).filter((station) => serviceLane(station.category) === lane).length;
+    if (eligibleStaff === 0) {
+      return { ewtMinutes: null, source: "unavailable" as const };
+    }
+    const capacity = Math.max(1, Math.min(
+      Math.max(eligibleStaff, 1),
+      activeStations > 0 ? activeStations : Math.max(eligibleStaff, 1)
+    ));
+    let serviceWait = estimateWaitFromWorkload(laneWorkload.get(lane) ?? 0, capacity);
+    if (service.preferredStaffId) {
+      const preferredStaff = staffById.get(service.preferredStaffId);
+      if (!preferredStaff
+        || availability.staffIds.has(preferredStaff.id)
+        || !staffHasServiceLane(preferredStaff.staff_role, eligibleLane)) {
+        throw new WaitQuoteInputError("The selected staff member is no longer available for that service.");
+      }
+      const preferredStaffLoad = laneStaffWorkload.get(`${lane}:${service.preferredStaffId}`) ?? 0;
+      const sharedLaneLoad = unassignedLaneWorkload.get(lane) ?? 0;
+      serviceWait = estimateWaitFromWorkload(preferredStaffLoad, 1)
+        + estimateWaitFromWorkload(sharedLaneLoad, capacity);
+    }
+    ewtMinutes = Math.max(ewtMinutes, serviceWait);
+  }
+
+  const peopleAhead = (entriesRes.data ?? []).filter((entry) => entry.status === "waiting").length;
+  const modelPredictions = activeModel
+    ? targetServices.map((service) => {
+      const history = historyByService.get(service.serviceId) ?? [];
+      const recentDurations = history.slice(-5);
+      const ma5 = recentDurations.length
+        ? recentDurations.reduce((sum, duration) => sum + duration, 0) / recentDurations.length
+        : service.fallbackMinutes;
+      return predictForecastWait(activeModel.model, {
+        ma5,
+        queue_length: peopleAhead,
+        arrival_rate: arrivalRateRes.count ?? 0,
+        hour_of_day: Number(new Intl.DateTimeFormat("en-US", {
+          timeZone: "Asia/Manila",
+          hour: "2-digit",
+          hourCycle: "h23",
+        }).format(new Date())),
+        stylist_request: Number(Boolean(service.preferredStaffId)),
+        walk_in: Number(arrivalType === "walk_in"),
+      });
+    }).map(nonNegativeMinutes).filter((minutes): minutes is number => minutes !== null)
+    : [];
+  const mlrWait = modelPredictions.length ? Math.max(...modelPredictions) : null;
+  const estimate = estimateWaitFromWorkload(ewtMinutes, 1, mlrWait);
+  const ewtMinutesResult = nonNegativeMinutes(estimate);
+
+  return {
+    ewtMinutes: ewtMinutesResult === null ? null : round(ewtMinutesResult, 1),
+    source: ewtMinutesResult === null
+      ? "unavailable" as const
+      : mlrWait === null ? "application_fallback" as const : "mlr_model" as const,
   };
 }
 
@@ -412,8 +640,6 @@ export async function persistForecastLog(forecast: HybridForecast) {
   const { error } = await supabase.from("forecast_logs").insert({
     method: forecast.method,
     source: forecast.source,
-    slope: forecast.slope,
-    intercept: forecast.intercept,
     ewt_minutes: forecast.ewtMinutes,
     waiting_count: forecast.waitingCount,
     payload: forecast,

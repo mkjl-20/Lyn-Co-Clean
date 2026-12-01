@@ -107,10 +107,10 @@ export function PortalAccountMenu({
               type="button"
               role="menuitem"
               onClick={() => setShowLogoutConfirmation(true)}
-              className="ui-action-danger flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
+              className="ui-action-danger portal-account-signout flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors disabled:opacity-50"
             >
               <LogOut size={15} aria-hidden="true" />
-              Sign out
+              Log out
             </button>
           </div>
         </div>
