@@ -57,7 +57,8 @@ export default function StaffDashboardPage() {
     <main className="staff-dashboard-page pastel-pink-gradient-page mx-auto min-h-full max-w-5xl px-4 pb-8 pt-6 sm:px-6 sm:pt-8 lg:px-8">
       <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="ui-page-title">{currentUser.fullName}</h1>
+          <h1 className="ui-page-title">Staff Dashboard</h1>
+          <p className="mt-1 text-sm text-[var(--app-ink-muted)]">{currentUser.fullName}</p>
         </div>
         <span className="rounded-full border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--app-ink-muted)]">
           {roleLabel}

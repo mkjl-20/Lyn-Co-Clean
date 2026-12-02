@@ -103,7 +103,7 @@ export function AdminSidebar({ isMobileOpen, onMobileClose }: { isMobileOpen: bo
             type="button"
             onClick={onMobileClose}
             aria-label="Collapse admin navigation"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-transparent text-[#0a0a0a] transition-colors hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0a0a0a] md:hidden"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-transparent text-[var(--app-ink)] transition-colors hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] md:hidden"
           >
             <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>

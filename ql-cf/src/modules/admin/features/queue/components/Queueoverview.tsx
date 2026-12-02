@@ -104,6 +104,7 @@ export function QueueOverview({
 
   // Which service item is currently showing its station/staff picker.
   const [startingItemId, setStartingItemId] = useState<string | null>(null);
+  const [continuingItemId, setContinuingItemId] = useState<string | null>(null);
   const [assignmentAction, setAssignmentAction] = useState<"call" | "start">("call");
   const [availableStations, setAvailableStations] = useState<AvailableStation[]>([]);
   const [availableServiceSeats, setAvailableServiceSeats] = useState<ServiceSeatOption[]>([]);
@@ -226,6 +227,30 @@ export function QueueOverview({
   }, [activeSelectedCustomerEntryId, closeCustomerSummary]);
 
   async function handleOpenStartPicker(item: QueueEntryServiceItem, action: "call" | "start") {
+    if (action === "start"
+      && item.customerStage === "called"
+      && item.stationId
+      && item.assignedStaffId
+      && item.customerServiceSeatId) {
+      setContinuingItemId(item.id);
+      setErrorMessage(null);
+      try {
+        await startServiceItem(
+          item.id,
+          item.stationId,
+          item.assignedStaffId,
+          item.customerServiceSeatId,
+        );
+        setQueueMessage("Service started with the existing staff and seat assignment.");
+        await loadQueue();
+      } catch (error) {
+        notify("error", error instanceof Error ? error.message : "Failed to continue the service.");
+      } finally {
+        setContinuingItemId(null);
+      }
+      return;
+    }
+
     setAssignmentAction(action);
     setStartingItemId(item.id);
     setSelectedStationId("");
@@ -930,14 +955,16 @@ export function QueueOverview({
                         && startingItemId !== item.id && (
                         <button
                           type="button"
-                          disabled={appointmentNotDue}
+                          disabled={appointmentNotDue || continuingItemId === item.id}
                           onClick={() => void handleOpenStartPicker(
                             item,
                             item.customerStage === "called" ? "start" : "call",
                           )}
                           className="dashboard-primary-action rounded-md px-3 py-1 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-40"
                         >
-                          {item.customerStage === "called" ? "Start service" : "Call customer"}
+                          {continuingItemId === item.id
+                            ? "Starting..."
+                            : item.customerStage === "called" ? "Start service" : "Call customer"}
                         </button>
                       )}
                       {item.status === "in_service" && (

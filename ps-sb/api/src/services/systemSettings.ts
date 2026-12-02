@@ -24,7 +24,7 @@ export const DEFAULT_SALON_SETTINGS: SalonSettings = {
   closingTime: "21:00",
   crowdThreshold: config.crowdThreshold,
   queueUrl: "",
-  themeColor: "monochrome",
+  themeColor: "rose",
   logoDataUrl: "",
   bannerDataUrl: "",
 };

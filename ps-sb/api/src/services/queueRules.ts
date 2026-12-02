@@ -52,6 +52,14 @@ export function staffCanPerformCategory(staffRoleLane: string | null, category: 
   return getStaffServiceLanes(staffRoleLane).includes(lane);
 }
 
+export function isEligibleServiceAssignee(
+  accountRole: string | null | undefined,
+  staffRole: string | null | undefined,
+) {
+  return accountRole === "staff"
+    || (accountRole === "admin" && hasStaffRole(staffRole, "hairstylist"));
+}
+
 export function staffMatchesServicePreference(preferredStaffId: string | null, staffId: string | null) {
   return preferredStaffId === null || preferredStaffId === staffId;
 }

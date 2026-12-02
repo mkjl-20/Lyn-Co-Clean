@@ -14,21 +14,30 @@ export const MLR_FEATURES = [
   "payday",
 ] as const;
 
+export const OPERATIONAL_MLR_FEATURES = [
+  "ma5",
+  "queue_length",
+  "arrival_rate",
+  "hour_of_day",
+  "stylist_request",
+  "walk_in",
+] as const satisfies readonly (typeof MLR_FEATURES[number])[];
+
 export interface ForecastTrainingRow {
   service: string;
   started_at: string;
   duration_min: number;
   waiting_min: number;
-  queue_length: number;
-  arrival_rate_per_hr: number;
-  hour_of_day: number;
-  station_prep_min: number;
-  stylist_request: boolean;
-  add_on: boolean;
-  staff_experience: number;
-  customer_type: string | null;
-  holiday: boolean;
-  payday: boolean;
+  queue_length?: number;
+  arrival_rate_per_hr?: number;
+  hour_of_day?: number;
+  station_prep_min?: number;
+  stylist_request?: boolean;
+  add_on?: boolean;
+  staff_experience?: number;
+  customer_type?: string | null;
+  holiday?: boolean;
+  payday?: boolean;
 }
 
 export interface MlrModel {
@@ -82,7 +91,10 @@ function fitModel(features: number[][], targets: number[], ridge = 1e-3) {
   return fitStandardizedLinearModel(features, targets, ridge);
 }
 
-function featureRows(rows: ForecastTrainingRow[]) {
+function featureRows(
+  rows: ForecastTrainingRow[],
+  features: readonly (typeof MLR_FEATURES[number])[],
+) {
   const historyByService = new Map<string, number[]>();
   const samples: { features: number[]; target: number }[] = [];
 
@@ -90,20 +102,31 @@ function featureRows(rows: ForecastTrainingRow[]) {
     const previousDurations = historyByService.get(row.service) ?? [];
     if (previousDurations.length >= 5) {
       const ma5 = previousDurations.slice(-5).reduce((sum, value) => sum + value, 0) / 5;
+      const featureValues: Record<typeof MLR_FEATURES[number], number | undefined> = {
+        ma5,
+        queue_length: row.queue_length,
+        arrival_rate: row.arrival_rate_per_hr,
+        hour_of_day: row.hour_of_day,
+        station_prep_min: row.station_prep_min,
+        stylist_request: row.stylist_request === undefined ? undefined : Number(row.stylist_request),
+        add_on: row.add_on === undefined ? undefined : Number(row.add_on),
+        staff_experience: row.staff_experience,
+        walk_in: row.customer_type === undefined
+          ? undefined
+          : Number(row.customer_type?.toLowerCase() === "walk-in"),
+        holiday: row.holiday === undefined ? undefined : Number(row.holiday),
+        payday: row.payday === undefined ? undefined : Number(row.payday),
+      };
+      const values: number[] = [];
+      for (const feature of features) {
+        const value = featureValues[feature];
+        if (value === undefined || !Number.isFinite(value)) {
+          throw new Error("Training rows are missing values required by the selected forecasting features.");
+        }
+        values.push(value);
+      }
       samples.push({
-        features: [
-          ma5,
-          row.queue_length,
-          row.arrival_rate_per_hr,
-          row.hour_of_day,
-          row.station_prep_min,
-          Number(row.stylist_request),
-          Number(row.add_on),
-          row.staff_experience,
-          Number(row.customer_type?.toLowerCase() === "walk-in"),
-          Number(row.holiday),
-          Number(row.payday),
-        ],
+        features: values,
         target: row.waiting_min,
       });
     }
@@ -113,11 +136,17 @@ function featureRows(rows: ForecastTrainingRow[]) {
   return samples;
 }
 
-export function trainForecastModel(rows: ForecastTrainingRow[]): TrainResult {
+export function trainForecastModel(
+  rows: ForecastTrainingRow[],
+  features: readonly (typeof MLR_FEATURES[number])[] = MLR_FEATURES,
+): TrainResult {
+  if (features.length === 0 || features.some((feature) => !MLR_FEATURES.includes(feature))) {
+    throw new Error("Choose valid forecasting model features.");
+  }
   const orderedRows = [...rows].sort(
     (left, right) => Date.parse(left.started_at) - Date.parse(right.started_at),
   );
-  const samples = featureRows(orderedRows);
+  const samples = featureRows(orderedRows, features);
   if (samples.length < 30) {
     throw new Error(`Need at least 30 usable records after the five-row moving-average warm-up; found ${samples.length}.`);
   }
@@ -146,6 +175,6 @@ export function trainForecastModel(rows: ForecastTrainingRow[]): TrainResult {
     r2Test: totalSquaredDeviation === 0 ? 0 : 1 - squaredError / totalSquaredDeviation,
     maeTest,
     baselineMae,
-    model: { features: [...MLR_FEATURES], ...finalModel },
+    model: { features: [...features], ...finalModel },
   };
 }

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   chooseEligibleServiceSeat,
   canShareHairSeatWithNailService,
+  isEligibleServiceAssignee,
   queueRank,
   resolveEffectiveArrival,
   serviceLane,
@@ -40,6 +41,14 @@ test("FR20: late appointments use walk-in rules and service lanes match staff ro
   assert.equal(canShareHairSeatWithNailService("Foot Spa", "Hair", "Hair Chair 1", true), true);
   assert.equal(canShareHairSeatWithNailService("Foot Spa", "Hair", "Hair Chair 1", false), false);
   assert.equal(canShareHairSeatWithNailService("Hair Rebond", "Hair", "Hair Chair 1", true), false);
+});
+
+test("queue service assignments allow staff and hairstylist administrators only", () => {
+  assert.equal(isEligibleServiceAssignee("staff", "nail_technician"), true);
+  assert.equal(isEligibleServiceAssignee("admin", "hairstylist"), true);
+  assert.equal(isEligibleServiceAssignee("admin", "nail_technician"), false);
+  assert.equal(isEligibleServiceAssignee("admin", null), false);
+  assert.equal(isEligibleServiceAssignee("customer", "hairstylist"), false);
 });
 
 test("fixed staff seats do not fall back when unavailable", () => {

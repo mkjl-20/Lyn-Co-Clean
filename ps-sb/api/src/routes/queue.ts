@@ -12,6 +12,7 @@ import {
   resolveJoinStatus,
   serviceLane,
   serviceSeatMatches,
+  isEligibleServiceAssignee,
   staffCanPerformCategory,
   staffMatchesServicePreference,
   type ArrivalType,
@@ -293,7 +294,8 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       .maybeSingle();
     if (assignedStaffError) throw assignedStaffError;
 
-    if (!assignedStaff || !assignedStaff.is_active || assignedStaff.account_role !== "staff") {
+    if (!assignedStaff || !assignedStaff.is_active
+      || !isEligibleServiceAssignee(assignedStaff.account_role, assignedStaff.staff_role)) {
       res.status(403).json({ success: false, message: "That staff member is not eligible for this service." });
       return;
     }
@@ -639,41 +641,6 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
         return;
       }
     }
-    let fixedSeatId: string | null = null;
-    const fixedSeatStationId = requestedStationId ?? item.station_id;
-    if (fixedSeatStationId) {
-      const { data: station, error: stationError } = await supabase
-        .from("stations")
-        .select("id, category, home_staff_id, default_customer_service_seat_id, is_active, is_out_of_service")
-        .eq("id", fixedSeatStationId)
-        .maybeSingle();
-      if (stationError) throw stationError;
-      if (!station || !station.is_active || station.is_out_of_service) {
-        res.status(409).json({ success: false, message: "The selected station is unavailable." });
-        return;
-      }
-      if (!stationMatchesService(station.category, String(service?.category ?? ""))) {
-        res.status(400).json({ success: false, message: "Choose a station that matches this service category." });
-        return;
-      }
-      if (station.home_staff_id && station.home_staff_id !== requestedStaffId) {
-        res.status(403).json({ success: false, message: "That station is assigned to another staff member." });
-        return;
-      }
-      fixedSeatId = station.default_customer_service_seat_id;
-    } else if (requestedStaffId) {
-      const { data: staffStations, error: stationsError } = await supabase
-        .from("stations")
-        .select("category, default_customer_service_seat_id")
-        .eq("home_staff_id", requestedStaffId)
-        .eq("is_active", true)
-        .eq("is_out_of_service", false);
-      if (stationsError) throw stationsError;
-      const fixedStation = (staffStations ?? []).find((station) =>
-        stationMatchesService(station.category, String(service?.category ?? ""))
-      );
-      fixedSeatId = fixedStation?.default_customer_service_seat_id ?? null;
-    }
     const seatValidation = await validateServiceSeatAssignment(
       supabase,
       requestedSeatId,
@@ -685,27 +652,139 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
       res.status(seatValidation.error.status).json({ success: false, message: seatValidation.error.message });
       return;
     }
+
+    const { data: assignedStaff, error: assignedStaffError } = await supabase
+      .from("profiles")
+      .select("staff_role, is_active, account_role")
+      .eq("id", requestedStaffId)
+      .maybeSingle();
+    if (assignedStaffError) throw assignedStaffError;
+    if (!assignedStaff || !assignedStaff.is_active
+      || !isEligibleServiceAssignee(assignedStaff.account_role, assignedStaff.staff_role)) {
+      res.status(403).json({ success: false, message: "That staff member is not eligible for this service." });
+      return;
+    }
+
+    const [
+      { data: staffStations, error: staffStationsError },
+      { data: coverageGrants, error: coverageGrantsError },
+      { data: stations, error: stationsError },
+      { data: occupiedStations, error: occupiedStationsError },
+    ] = await Promise.all([
+      supabase
+        .from("stations")
+        .select("id")
+        .eq("home_staff_id", requestedStaffId)
+        .eq("is_active", true)
+        .eq("is_out_of_service", false),
+      supabase
+        .from("staff_station_coverage_grants")
+        .select("station_id")
+        .eq("staff_id", requestedStaffId)
+        .is("revoked_at", null)
+        .gt("expires_at", new Date().toISOString()),
+      supabase
+        .from("stations")
+        .select("id, category, home_staff_id, default_customer_service_seat_id, is_active, is_out_of_service")
+        .eq("is_active", true)
+        .eq("is_out_of_service", false)
+        .order("label", { ascending: true }),
+      supabase
+        .from("queue_entry_services")
+        .select("station_id, station_reserved_until")
+        .in("status", ["pending", "in_service"])
+        .neq("id", item.id)
+        .not("station_id", "is", null),
+    ]);
+    if (staffStationsError) throw staffStationsError;
+    if (coverageGrantsError) throw coverageGrantsError;
+    if (stationsError) throw stationsError;
+    if (occupiedStationsError) throw occupiedStationsError;
+
+    const coverageGrantIds = new Set((coverageGrants ?? []).map((grant) => grant.station_id));
+    const staffStationIds = new Set([
+      ...(staffStations ?? []).map((station) => station.id),
+      ...coverageGrantIds,
+    ]);
+    const occupiedStationIds = new Set((occupiedStations ?? [])
+      .filter((reservation) =>
+        reservation.station_reserved_until === null
+        || Date.parse(reservation.station_reserved_until) > Date.now()
+      )
+      .map((reservation) => reservation.station_id));
+    const matchingStations = (stations ?? []).filter((station) =>
+      stationMatchesService(station.category, String(service?.category ?? ""))
+      && (staffStationIds.size > 0
+        ? staffStationIds.has(station.id)
+        : station.home_staff_id === null)
+      && !occupiedStationIds.has(station.id)
+    );
+    const assignedStation = requestedStationId
+      ? matchingStations.find((station) => station.id === requestedStationId)
+      : matchingStations.find((station) => station.id === item.station_id) ?? matchingStations[0];
+    if (!assignedStation) {
+      if (requestedStationId && !stations?.some((station) => station.id === requestedStationId)) {
+        res.status(409).json({ success: false, message: "The selected station is unavailable." });
+        return;
+      }
+      if (requestedStationId && stations?.some((station) =>
+        station.id === requestedStationId
+        && !stationMatchesService(station.category, String(service?.category ?? ""))
+      )) {
+        res.status(400).json({ success: false, message: "Choose a station that matches this service category." });
+        return;
+      }
+      if (requestedStationId && stations?.some((station) =>
+        station.id === requestedStationId && !staffStationIds.has(station.id)
+      )) {
+        res.status(403).json({ success: false, message: "That station is assigned to another staff member." });
+        return;
+      }
+      res.status(409).json({ success: false, message: "No free station is available for this service." });
+      return;
+    }
+    if (!staffCanPerformCategory(assignedStaff.staff_role, service?.category)
+      && !staffStationIds.has(assignedStation.id)) {
+      res.status(403).json({ success: false, message: "That staff member is not eligible for this service." });
+      return;
+    }
+    const fixedSeatId = assignedStation.default_customer_service_seat_id;
     if (fixedSeatId && fixedSeatId !== requestedSeatId && !seatValidation.sharedHairSeat) {
       res.status(409).json({ success: false, message: "Use the fixed service seat assigned to this staff member." });
       return;
     }
-    if (item.service_stage === "called" && item.customer_service_seat_id === requestedSeatId) {
+
+    if (item.service_stage === "called"
+      && item.customer_service_seat_id === requestedSeatId
+      && item.station_id === assignedStation.id
+      && item.assigned_staff_id === requestedStaffId) {
       res.json({ success: true, serviceStage: "called" });
       return;
     }
 
-    const { data: updated, error: updateError } = await supabase
+    let updateQuery = supabase
       .from("queue_entry_services")
       .update({
         service_stage: "called",
         customer_service_seat_id: requestedSeatId,
         customer_seat_reserved_until: null,
+        station_id: assignedStation.id,
+        station_reserved_until: null,
+        assigned_staff_id: requestedStaffId,
       })
       .eq("id", item.id)
       .eq("status", "pending")
-      .eq("service_stage", item.service_stage === "called" ? "called" : "waiting")
-      .select("id")
-      .maybeSingle();
+      .eq("service_stage", item.service_stage === "called" ? "called" : "waiting");
+    updateQuery = item.customer_service_seat_id
+      ? updateQuery.eq("customer_service_seat_id", item.customer_service_seat_id)
+      : updateQuery.is("customer_service_seat_id", null);
+    updateQuery = item.station_id
+      ? updateQuery.eq("station_id", item.station_id)
+      : updateQuery.is("station_id", null);
+    updateQuery = item.assigned_staff_id
+      ? updateQuery.eq("assigned_staff_id", item.assigned_staff_id)
+      : updateQuery.is("assigned_staff_id", null);
+    const { data: updated, error: updateError } = await updateQuery.select("id").maybeSingle();
     if (updateError) throw updateError;
     if (!updated) {
       res.status(409).json({ success: false, message: "This service has changed. Refresh and try again." });
@@ -723,7 +802,7 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
       metadata: {
         serviceStage: "called",
         serviceSeatId: requestedSeatId,
-        stationId: fixedSeatStationId,
+        stationId: assignedStation.id,
         reassigned: item.service_stage === "called",
       },
     });

@@ -63,6 +63,7 @@ export function AccountProfilePage({
 
   if (!currentUser) return null;
 
+  const isAdminProfile = profileKind === "admin";
   const staffRoleLabel = currentUser.staffRole ? formatStaffRoles(currentUser.staffRole) : null;
   const roleLabel = currentUser.accountRole === "admin"
     ? ["Administrator", staffRoleLabel].filter(Boolean).join(" · ")
@@ -172,8 +173,15 @@ export function AccountProfilePage({
 
   return (
     <>
-    <main className={`account-profile-content pastel-pink-gradient-page flex min-h-full flex-col items-start justify-center px-3 py-4 text-ink sm:px-6 sm:py-6 ${isEditing ? "fixed inset-0 z-[120] overflow-y-auto bg-[var(--app-canvas)]" : ""}`}>
-      {!isEditing && <div aria-hidden="true" className={`mx-auto mb-4 h-11 w-full ${wideLayout ? "max-w-7xl" : "max-w-3xl"}`} />}
+    <main className={`account-profile-content pastel-pink-gradient-page flex min-h-full flex-col items-start px-3 py-4 text-ink sm:px-6 sm:py-6 ${isAdminProfile ? "admin-account-profile-page" : "justify-center"} ${isEditing ? "fixed inset-0 z-[120] overflow-y-auto bg-[var(--app-canvas)]" : ""}`}>
+      {!isEditing && isAdminProfile && (
+        <header className="mx-auto mb-5 w-full max-w-7xl">
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--app-ink-muted)]">Account</p>
+          <h1 className="mt-1 font-display text-2xl font-semibold text-[var(--app-ink)] sm:text-3xl">System profile</h1>
+          <p className="mt-1 text-sm text-[var(--app-ink-muted)]">Manage administrator details, security, and system tools.</p>
+        </header>
+      )}
+      {!isEditing && !isAdminProfile && <div aria-hidden="true" className={`mx-auto mb-4 h-11 w-full ${wideLayout ? "max-w-7xl" : "max-w-3xl"}`} />}
       <div className={`mx-auto grid w-full items-start gap-4 ${wideLayout ? "max-w-7xl grid-cols-1 lg:grid-cols-12" : "max-w-3xl grid-cols-1"}`}>
         <section
           aria-labelledby="account-profile-name"
@@ -181,7 +189,7 @@ export function AccountProfilePage({
           aria-modal={isEditing ? true : undefined}
           className={`w-full overflow-hidden rounded-2xl border border-mist bg-white shadow-[0_18px_50px_rgba(30,35,30,0.1)] ${wideLayout ? "lg:col-span-7" : ""}`}
         >
-          <div className={`relative h-24 sm:h-32 ${removeCoverBackground ? "bg-transparent" : "bg-gradient-to-r from-[var(--portal-theme-soft)] via-[var(--portal-theme-canvas)] to-[var(--portal-theme-soft)]"}`}>
+          <div className={`relative ${isAdminProfile ? "h-12 sm:h-14" : "h-24 sm:h-32"} ${removeCoverBackground ? "bg-transparent" : "bg-gradient-to-r from-[var(--portal-theme-soft)] via-[var(--portal-theme-canvas)] to-[var(--portal-theme-soft)]"}`}>
             {isEditing ? (
               <div className="absolute inset-x-3 top-2 z-10 flex items-center justify-between sm:inset-x-5 sm:top-3">
                 <button
@@ -281,38 +289,41 @@ export function AccountProfilePage({
               </form>
             ) : (
               <>
-                <nav aria-label="Profile sections" className="mt-5 flex gap-1 overflow-x-auto text-sm">
-                  <a href="#account-overview" className="shrink-0 rounded-lg bg-[var(--app-surface-soft)] px-3 py-2 font-semibold text-[var(--app-ink)]">Overview</a>
-                  <a href="#account-access" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Access</a>
-                  {activityPath && <a href="#account-activity" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Activity</a>}
-                  <a href="#account-settings" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Settings</a>
-                </nav>
-                <dl className="mt-4 grid gap-3 border-t border-mist pt-4 text-sm sm:grid-cols-2">
-                  <div id="account-overview" className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                {!isAdminProfile && (
+                  <nav aria-label="Profile sections" className="mt-5 flex gap-1 overflow-x-auto text-sm">
+                    <a href="#account-overview" className="shrink-0 rounded-lg bg-[var(--app-surface-soft)] px-3 py-2 font-semibold text-[var(--app-ink)]">Overview</a>
+                    <a href="#account-access" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Access</a>
+                    {activityPath && <a href="#account-activity" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Activity</a>}
+                    <a href="#account-settings" className="shrink-0 rounded-lg px-3 py-2 text-ink/60 hover:bg-[var(--app-surface-soft)] hover:text-[var(--app-ink)]">Settings</a>
+                  </nav>
+                )}
+                <h3 className="mb-2 mt-5 font-display text-base font-semibold text-[var(--app-ink)]">Account details</h3>
+                <dl className="grid gap-3 border-t border-mist pt-4 text-sm sm:grid-cols-2">
+                  <div id="account-overview" className={`min-w-0 rounded-lg px-3 py-2 ${isAdminProfile ? "bg-[var(--app-surface-soft)]" : "bg-[var(--app-canvas)]"}`}>
                     <dt className="text-[11px] text-ink/60">Name</dt>
                     <dd className="mt-0.5 break-words font-medium">{currentUser.fullName}</dd>
                   </div>
-                  <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                  <div className={`min-w-0 rounded-lg px-3 py-2 ${isAdminProfile ? "bg-[var(--app-surface-soft)]" : "bg-[var(--app-canvas)]"}`}>
                     <dt className="text-[11px] text-ink/60">Username</dt>
                     <dd className="mt-0.5 break-all font-medium">{currentUser.username}</dd>
                   </div>
-                  <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                  <div className={`min-w-0 rounded-lg px-3 py-2 ${isAdminProfile ? "bg-[var(--app-surface-soft)]" : "bg-[var(--app-canvas)]"}`}>
                     <dt className="text-[11px] text-ink/60">Account email</dt>
                     <dd className="mt-0.5 break-all font-medium">{currentUser.email || "Unavailable"}</dd>
                   </div>
-                  <div className="min-w-0 rounded-lg bg-[var(--app-canvas)] px-3 py-2">
+                  <div className={`min-w-0 rounded-lg px-3 py-2 ${isAdminProfile ? "bg-[var(--app-surface-soft)]" : "bg-[var(--app-canvas)]"}`}>
                     <dt className="text-[11px] text-ink/60">Contact phone</dt>
                     <dd className="mt-0.5 break-all font-medium">{currentUser.contactPhone || "Not added"}</dd>
                   </div>
                 </dl>
                 {currentUser.contactEmail && (
-                  <div className="mt-2 rounded-lg bg-[var(--app-canvas)] px-3 py-2 text-sm">
+                  <div className={`mt-2 rounded-lg px-3 py-2 text-sm ${isAdminProfile ? "bg-[var(--app-surface-soft)]" : "bg-[var(--app-canvas)]"}`}>
                     <p className="text-[11px] text-ink/60">Alternate contact email</p>
                     <p className="mt-0.5 break-all font-medium">{currentUser.contactEmail}</p>
                   </div>
                 )}
                 <section id="account-settings" aria-labelledby="account-settings-title" className="mt-3 rounded-lg border border-mist bg-[var(--app-canvas)] p-3">
-                  <h2 id="account-settings-title" className="text-sm font-semibold">System settings</h2>
+                  <h2 id="account-settings-title" className="text-sm font-semibold">{isAdminProfile ? "Security & system settings" : "System settings"}</h2>
                   <div className="mt-2 grid gap-2 sm:grid-cols-2">
                     <Link to={passwordPath} className="flex min-h-11 items-center justify-between rounded-lg border border-mist bg-[var(--app-surface)] px-3 text-sm font-semibold text-ink/70 transition hover:bg-[var(--app-surface-soft)] hover:text-ink">
                       <span>Change password</span>
@@ -329,7 +340,7 @@ export function AccountProfilePage({
               </>
             )}
             {successMessage && <p role="status" className="mt-3 rounded-lg bg-success-soft px-3 py-2 text-sm text-success">{successMessage}</p>}
-            {!isEditing && <p className="mt-3 text-center text-xs text-ink/55">{portalLabel}</p>}
+            {!isEditing && !isAdminProfile && <p className="mt-3 text-center text-xs text-ink/55">{portalLabel}</p>}
           </div>
         </section>
         {!isEditing && quickLinks.length > 0 && (
@@ -354,7 +365,7 @@ export function AccountProfilePage({
           <section id="account-activity" aria-labelledby="account-activity-title" className={`w-full rounded-2xl border border-mist bg-white p-4 shadow-sm sm:p-6 ${wideLayout ? "lg:col-span-7" : ""}`}>
             <div className="flex items-center justify-between gap-3">
               <div>
-                <h2 id="account-activity-title" className="font-display text-lg font-semibold text-ink">My recent activity</h2>
+                <h2 id="account-activity-title" className="font-display text-lg font-semibold text-ink">{isAdminProfile ? "Recent admin activity" : "My recent activity"}</h2>
                 <p className="mt-1 text-sm text-ink/60">Review the latest administrator actions in the audit log.</p>
               </div>
               <Link to={activityPath} className="shrink-0 rounded-full bg-[var(--app-accent-soft)] px-4 py-2 text-xs font-semibold text-[var(--app-accent)] hover:opacity-80">View log</Link>

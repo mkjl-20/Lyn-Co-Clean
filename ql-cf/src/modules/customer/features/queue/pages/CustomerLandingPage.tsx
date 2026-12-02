@@ -152,6 +152,13 @@ export function CustomerLandingPage() {
     .slice(0, 3);
   const highlightedServices = topPickedServices.length > 0 ? topPickedServices : services.slice(0, 3);
   const heroSlides = [
+    {
+      id: "salon-brand-banner",
+      kind: "branding" as const,
+      title: "Lyn & Co Salon and Spa",
+      description: "Beauty, care, and time for you.",
+      imageUrl: bannerDataUrl || "/salon-login-illustration.svg",
+    },
     ...promotions.map((promotion, index) => ({
       id: promotion.id,
       kind: "promotion" as const,
@@ -169,6 +176,17 @@ export function CustomerLandingPage() {
       packageItem,
     })),
   ];
+  const heroSlideCount = heroSlides.length;
+  useEffect(() => {
+    setCurrentHeroSlideIndex((index) => Math.min(index, Math.max(heroSlideCount - 1, 0)));
+    if (heroSlideCount < 2) return;
+
+    const timer = window.setInterval(() => {
+      setCurrentHeroSlideIndex((index) => (index + 1) % heroSlideCount);
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [heroSlideCount]);
+
   const activeHeroSlide = heroSlides[currentHeroSlideIndex] ?? heroSlides[0] ?? null;
 
   function moveHeroSlide(direction: -1 | 1) {
@@ -267,8 +285,15 @@ export function CustomerLandingPage() {
             aria-hidden="true"
             className="theme-aware-image absolute inset-0 h-full w-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-[var(--app-canvas)] via-[var(--app-canvas)]/90 to-[var(--app-canvas)]/55" aria-hidden="true" />
-          <div className="relative mx-auto flex min-h-[30rem] max-w-7xl items-center px-14 pb-20 pt-10 sm:px-16 sm:pb-20 sm:pt-12 lg:min-h-[36rem] lg:px-20">
+          <div
+            className={`absolute inset-0 ${
+              activeHeroSlide?.kind === "branding"
+                ? "bg-gradient-to-r from-[var(--app-canvas)]/85 via-[var(--app-canvas)]/55 to-[var(--app-canvas)]/25"
+                : "bg-gradient-to-r from-[var(--app-canvas)] via-[var(--app-canvas)]/90 to-[var(--app-canvas)]/55"
+            }`}
+            aria-hidden="true"
+          />
+          <div className="relative mx-auto flex min-h-[30rem] max-w-7xl items-center px-18 pb-20 pt-10 sm:px-20 sm:pb-20 sm:pt-12 lg:min-h-[36rem] lg:px-24">
             <div
               className="w-full max-w-3xl touch-pan-y"
               onTouchStart={(event) => handleTouchStart(event, heroTouchStartX)}
@@ -371,7 +396,7 @@ export function CustomerLandingPage() {
                       : "Salon packages are temporarily unavailable."}
                 </p>
               )}
-              {heroSlides.length === 0 && (promotionsLoading || packagesLoading) && (
+              {promotions.length === 0 && packages.length === 0 && (promotionsLoading || packagesLoading) && (
                 <p role="status" className="mt-4 text-sm text-[var(--app-ink-muted)]">Loading current offers…</p>
               )}
 
@@ -380,20 +405,20 @@ export function CustomerLandingPage() {
                   <button
                     type="button"
                     onClick={() => moveHeroSlide(-1)}
-                    aria-label="Previous offer"
-                    className="absolute left-3 top-1/2 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--app-border)] bg-[var(--app-surface)]/90 text-[var(--app-ink)] shadow-sm transition hover:bg-[var(--app-surface-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] sm:left-5 lg:left-8"
+                    aria-label="Previous banner slide"
+                    className="absolute left-1 top-1/2 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--app-border)] bg-[var(--app-surface)]/90 text-[var(--app-ink)] shadow-sm transition hover:bg-[var(--app-surface-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] sm:left-2 lg:left-4"
                   >
                     <ChevronLeft size={20} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => moveHeroSlide(1)}
-                    aria-label="Next offer"
-                    className="absolute right-3 top-1/2 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--app-border)] bg-[var(--app-surface)]/90 text-[var(--app-ink)] shadow-sm transition hover:bg-[var(--app-surface-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] sm:right-5 lg:right-8"
+                    aria-label="Next banner slide"
+                    className="absolute right-1 top-1/2 z-20 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--app-border)] bg-[var(--app-surface)]/90 text-[var(--app-ink)] shadow-sm transition hover:bg-[var(--app-surface-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] sm:right-2 lg:right-4"
                   >
                     <ChevronRight size={20} aria-hidden="true" />
                   </button>
-                  <div className="absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1" role="group" aria-label="Choose a salon offer">
+                  <div className="absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1" role="group" aria-label="Choose a banner slide">
                     {heroSlides.map((slide, index) => (
                       <button
                         key={`${slide.kind}-${slide.id}`}

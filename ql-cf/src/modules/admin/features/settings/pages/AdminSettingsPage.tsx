@@ -32,7 +32,7 @@ const DEFAULT_SETTINGS: SalonSettings = {
   crowdThreshold: 8,
   queueUrl: import.meta.env.VITE_PUBLIC_QUEUE_URL?.trim()
     || (typeof window !== "undefined" ? window.location.origin : ""),
-  themeColor: "monochrome",
+  themeColor: "rose",
   logoDataUrl: "",
   bannerDataUrl: "",
 };

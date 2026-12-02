@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 import { apiRequest } from "@/shared/lib/apiClient";
+import { supabaseClient } from "@/shared/lib/supabaseClient";
 import {
   FORECAST_DATASET_TEMPLATE_HEADERS,
   parseForecastDatasetCsv,
@@ -18,6 +19,9 @@ interface ModelStatus {
 }
 
 interface TrainingResult {
+  importedRecords: number;
+  operationalRecords: number;
+  trainingRecords: number;
   nTrain: number;
   nTest: number;
   r2Test: number;
@@ -33,7 +37,11 @@ export function ForecastDatasetImportPanel() {
   const { confirm } = useFeedback();
   const [rows, setRows] = useState<ForecastImportRow[]>([]);
   const [fileName, setFileName] = useState("");
-  const [status, setStatus] = useState<{ recordCount: number; activeModel: ModelStatus | null } | null>(null);
+  const [status, setStatus] = useState<{
+    recordCount: number;
+    operationalRecordCount: number;
+    activeModel: ModelStatus | null;
+  } | null>(null);
   const [trainingResult, setTrainingResult] = useState<TrainingResult | null>(null);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -44,7 +52,11 @@ export function ForecastDatasetImportPanel() {
 
   const loadStatus = useCallback(async () => {
     try {
-      const result = await apiRequest<{ recordCount: number; activeModel: ModelStatus | null }>("/api/forecast/dataset/status");
+      const result = await apiRequest<{
+        recordCount: number;
+        operationalRecordCount: number;
+        activeModel: ModelStatus | null;
+      }>("/api/forecast/dataset/status");
       setStatus(result);
     } catch (error) {
       setErrorMessage(error instanceof Error
@@ -57,6 +69,25 @@ export function ForecastDatasetImportPanel() {
     // Load persisted training status on mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadStatus();
+
+    const channel = supabaseClient
+      .channel("forecast-training-status")
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "queue_entries",
+      }, () => {
+        void loadStatus();
+      })
+      .subscribe((connectionStatus) => {
+        if (connectionStatus === "CHANNEL_ERROR" || connectionStatus === "TIMED_OUT") {
+          console.error("Forecast training status realtime connection failed:", connectionStatus);
+        }
+      });
+
+    return () => {
+      void supabaseClient.removeChannel(channel);
+    };
   }, [loadStatus]);
 
   async function selectFile(event: ChangeEvent<HTMLInputElement>) {
@@ -98,23 +129,68 @@ export function ForecastDatasetImportPanel() {
     setImportProgress(0);
     setErrorMessage("");
     setMessage("");
+    const importId = crypto.randomUUID();
+    const sourceFile = fileName;
+    const fileRowCount = rows.length;
     let inserted = 0;
+    let duplicateCount = 0;
+    let processedCount = 0;
+    const writeImportAudit = async (outcome: "complete" | "partial" | "failed") => {
+      await apiRequest("/api/forecast/dataset/import-audit", {
+        method: "POST",
+        body: JSON.stringify({
+          importId,
+          fileName: sourceFile,
+          outcome,
+          fileRowCount,
+          processedCount,
+          insertedCount: inserted,
+          duplicateCount,
+        }),
+      });
+    };
+
     try {
-      for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
-        const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE);
-        const result = await apiRequest<{ insertedCount: number; duplicateCount: number }>("/api/forecast/dataset/import", {
-          method: "POST",
-          body: JSON.stringify({ rows: batch }),
-        });
-        inserted += result.insertedCount;
-        setImportProgress(Math.min(100, Math.round(((offset + batch.length) / rows.length) * 100)));
+      try {
+        for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
+          const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE);
+          const result = await apiRequest<{ insertedCount: number; duplicateCount: number }>("/api/forecast/dataset/import", {
+            method: "POST",
+            body: JSON.stringify({ rows: batch }),
+          });
+          inserted += result.insertedCount;
+          duplicateCount += result.duplicateCount;
+          processedCount += batch.length;
+          setImportProgress(Math.min(100, Math.round(((offset + batch.length) / rows.length) * 100)));
+        }
+      } catch (error) {
+        let auditWarning = "";
+        try {
+          await writeImportAudit(processedCount > 0 ? "partial" : "failed");
+        } catch (auditError) {
+          console.error("Unable to record the partial forecast CSV import:", auditError);
+          auditWarning = ` The import audit record could not be saved: ${auditError instanceof Error ? auditError.message : "unknown audit error"}`;
+        }
+        setErrorMessage(
+          `${error instanceof Error ? error.message : "Import failed."} ${processedCount} of ${fileRowCount} rows were processed; ${inserted} new rows were saved and ${duplicateCount} duplicates skipped. Retrying safely skips duplicates.${auditWarning}`,
+        );
+        await loadStatus();
+        return;
       }
-      setMessage(`${inserted.toLocaleString()} rows imported. Duplicates skipped.`);
+
+      try {
+        await writeImportAudit("complete");
+      } catch (error) {
+        setErrorMessage(
+          `All ${processedCount} CSV rows were processed (${inserted} new and ${duplicateCount} duplicates), but the import audit log could not be confirmed: ${error instanceof Error ? error.message : "unknown audit error"}`,
+        );
+        await loadStatus();
+        return;
+      }
+
+      setMessage(`${inserted.toLocaleString()} rows imported. Duplicates skipped. CSV import logged.`);
       setRows([]);
       setFileName("");
-      await loadStatus();
-    } catch (error) {
-      setErrorMessage(`${error instanceof Error ? error.message : "Import failed."} ${inserted} new rows were imported before the failure; retrying safely skips duplicates.`);
       await loadStatus();
     } finally {
       setIsImporting(false);
@@ -132,7 +208,9 @@ export function ForecastDatasetImportPanel() {
         body: JSON.stringify({}),
       });
       setTrainingResult(result.result);
-      setMessage("Model trained.");
+      setMessage(
+        `Model trained on ${result.result.trainingRecords.toLocaleString()} unique rows (${result.result.importedRecords.toLocaleString()} CSV and ${result.result.operationalRecords.toLocaleString()} completed system visits). Retrain to include later visits.`,
+      );
       await loadStatus();
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Unable to train the model.");
@@ -172,7 +250,9 @@ export function ForecastDatasetImportPanel() {
 
   const busy = isImporting || isTraining || isClearing;
   const recordCount = status?.recordCount ?? 0;
-  const recordsNeeded = Math.max(0, MIN_TRAINING_RECORDS - recordCount);
+  const operationalRecordCount = status?.operationalRecordCount ?? 0;
+  const availableRecordCount = recordCount + operationalRecordCount;
+  const recordsNeeded = Math.max(0, MIN_TRAINING_RECORDS - availableRecordCount);
 
   return (
     <div className="space-y-3">
@@ -180,18 +260,18 @@ export function ForecastDatasetImportPanel() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="forecast-dataset-title" className="text-base font-semibold text-[var(--color-ink)]">Training data</h2>
-          <p className="mt-1 text-xs text-[var(--app-ink-muted)]">Import past services to train wait-time predictions.</p>
+          <p className="mt-1 text-xs text-[var(--app-ink-muted)]">Train wait-time predictions from completed system visits and optional CSV history.</p>
         </div>
         <div className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm">
-          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--app-ink-muted)]">Saved records</p>
-          <p className="mt-1 text-xl font-bold text-[var(--color-ink)]">{status?.recordCount.toLocaleString() ?? "—"}</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--app-ink-muted)]">Training records available</p>
+          <p className="mt-1 text-xl font-bold text-[var(--color-ink)]">{status ? availableRecordCount.toLocaleString() : "—"}</p>
           <p className="mt-1 text-xs text-[var(--app-ink-muted)]">
             {status
               ? recordsNeeded > 0 ? `${recordsNeeded} more to train` : "Ready to train"
               : errorMessage ? "Unavailable" : "Loading…"}
           </p>
           <p className="mt-1 max-w-48 text-[11px] leading-4 text-[var(--app-ink-muted)]">
-            Imported service history stays saved for future training.
+            {recordCount.toLocaleString()} CSV · {operationalRecordCount.toLocaleString()} completed system visits
           </p>
         </div>
       </div>
@@ -215,7 +295,7 @@ export function ForecastDatasetImportPanel() {
           <button type="button" onClick={() => void importRows()} disabled={busy || rows.length === 0} className="min-h-9 rounded-lg bg-[var(--app-button)] px-3 text-xs font-semibold text-[var(--app-button-text)] hover:bg-[var(--app-button-hover)] disabled:cursor-not-allowed disabled:opacity-50">
             {isImporting ? `Importing ${importProgress}%` : rows.length ? `Import ${rows.length.toLocaleString()} rows` : "Import data"}
           </button>
-          <button type="button" onClick={() => void trainModel()} disabled={busy || recordCount < MIN_TRAINING_RECORDS} className="min-h-9 rounded-lg border border-neutral-200 px-3 text-xs font-semibold text-[var(--color-ink)] disabled:cursor-not-allowed disabled:opacity-50">
+          <button type="button" onClick={() => void trainModel()} disabled={busy || availableRecordCount < MIN_TRAINING_RECORDS} className="min-h-9 rounded-lg border border-neutral-200 px-3 text-xs font-semibold text-[var(--color-ink)] disabled:cursor-not-allowed disabled:opacity-50">
             {isTraining ? "Training…" : "Train model"}
           </button>
           <button type="button" onClick={() => void clearTrainingData()} disabled={busy || !status || (recordCount === 0 && !status.activeModel)} className="min-h-9 rounded-lg border border-clay/40 px-3 text-xs font-semibold text-clay disabled:cursor-not-allowed disabled:opacity-50">

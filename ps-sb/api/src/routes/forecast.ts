@@ -9,7 +9,15 @@ import {
   summarizeServiceDurations,
 } from "../services/forecastAnalytics.js";
 import { trainDemandForecast } from "../services/demandForecast.js";
-import { trainForecastModel, type ForecastTrainingRow } from "../services/forecastTraining.js";
+import {
+  OPERATIONAL_MLR_FEATURES,
+  trainForecastModel,
+  type ForecastTrainingRow,
+} from "../services/forecastTraining.js";
+import {
+  buildOperationalForecastRows,
+  type OperationalQueueEntry,
+} from "../services/operationalForecastHistory.js";
 import { writeAuditLog } from "../lib/auditLog.js";
 import { getCrowdThreshold } from "../services/systemSettings.js";
 import { staffMatchesServicePreference } from "../services/queueRules.js";
@@ -120,6 +128,44 @@ function validateImportedHistoryRow(value: unknown): (ForecastTrainingRow & Reco
     ended_at: new Date(endedAt).toISOString(),
     source: "imported",
   };
+}
+
+async function loadOperationalForecastRows(supabase: ReturnType<typeof getSupabaseAdmin>) {
+  const entries: OperationalQueueEntry[] = [];
+  const historyFrom = new Date();
+  historyFrom.setUTCFullYear(historyFrom.getUTCFullYear() - 2);
+  const pageSize = 1000;
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from("queue_entries")
+      .select("id, status, created_at, actual_wait_min, arrival_type, preferred_staff_id, queue_entry_services ( status, service_started_at, started_at, completed_at, preferred_staff_id, services ( name ) )")
+      .gte("created_at", historyFrom.toISOString())
+      .order("created_at", { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) throw error;
+    entries.push(...(data ?? []) as OperationalQueueEntry[]);
+    if (!data || data.length < pageSize) break;
+  }
+
+  return buildOperationalForecastRows(entries);
+}
+
+function mergeTrainingRows(
+  importedRows: ForecastTrainingRow[],
+  operationalRows: ForecastTrainingRow[],
+) {
+  const rows = new Map<string, ForecastTrainingRow>();
+  for (const row of [...importedRows, ...operationalRows]) {
+    const key = [
+      row.service.trim().toLowerCase(),
+      Date.parse(row.started_at),
+      row.duration_min,
+      row.waiting_min,
+    ].join("|");
+    rows.set(key, row);
+  }
+  return [...rows.values()];
 }
 
 async function loadForecastEvents(supabase: ReturnType<typeof getSupabaseAdmin>, date: string) {
@@ -470,8 +516,15 @@ forecastRouter.get("/dataset/status", async (req, res) => {
   try {
     const access = await requireForecastAdmin(req, res);
     if (!access) return;
-    const [historyResult, modelResult] = await Promise.all([
+    const operationalHistoryFrom = new Date();
+    operationalHistoryFrom.setUTCFullYear(operationalHistoryFrom.getUTCFullYear() - 2);
+    const [historyResult, operationalResult, modelResult] = await Promise.all([
       access.supabase.from("service_history").select("id", { count: "exact", head: true }),
+      access.supabase
+        .from("queue_entries")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "completed")
+        .gte("created_at", operationalHistoryFrom.toISOString()),
       access.supabase
         .from("mlr_models")
         .select("id, n_train, n_test, r2_test, mae_test, baseline_mae, created_at")
@@ -479,10 +532,12 @@ forecastRouter.get("/dataset/status", async (req, res) => {
         .maybeSingle(),
     ]);
     if (historyResult.error) throw historyResult.error;
+    if (operationalResult.error) throw operationalResult.error;
     if (modelResult.error) throw modelResult.error;
     res.json({
       success: true,
       recordCount: historyResult.count ?? 0,
+      operationalRecordCount: operationalResult.count ?? 0,
       activeModel: modelResult.data,
     });
   } catch (error) {
@@ -560,16 +615,6 @@ forecastRouter.post("/dataset/import", async (req, res) => {
     if (error) throw error;
 
     const insertedCount = data?.length ?? 0;
-    if (insertedCount > 0) {
-      await writeAuditLog({
-        actorId: access.user.id,
-        action: "forecast.dataset.imported",
-        entityType: "service_history",
-        entityId: null,
-        summary: `Imported ${insertedCount} forecasting history rows.`,
-        metadata: { insertedCount, submittedCount: rows.length },
-      });
-    }
     res.status(201).json({
       success: true,
       insertedCount,
@@ -578,6 +623,76 @@ forecastRouter.post("/dataset/import", async (req, res) => {
   } catch (error) {
     console.error("Forecast dataset import failed:", error);
     res.status(500).json({ success: false, message: error instanceof Error ? error.message : "Unable to import forecasting data." });
+  }
+});
+
+forecastRouter.post("/dataset/import-audit", async (req, res) => {
+  try {
+    const access = await requireForecastAdmin(req, res);
+    if (!access) return;
+
+    const { importId, fileName: rawFileName, outcome } = req.body ?? {};
+    const { fileRowCount, processedCount, insertedCount, duplicateCount } = req.body ?? {};
+    const fileName = typeof rawFileName === "string"
+      ? rawFileName.trim().split(/[\\/]/).pop()?.slice(0, 255) ?? ""
+      : "";
+    if (typeof importId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(importId)
+      || !fileName
+      || !["complete", "partial", "failed"].includes(outcome)
+      || ![fileRowCount, processedCount, insertedCount, duplicateCount].every(
+        (count) => Number.isSafeInteger(count) && count >= 0,
+      )
+      || fileRowCount < 1 || fileRowCount > 20_000
+      || processedCount > fileRowCount
+      || insertedCount + duplicateCount !== processedCount
+      || (outcome === "complete" && processedCount !== fileRowCount)
+      || (outcome === "partial" && (processedCount < 1 || processedCount >= fileRowCount))
+      || (outcome === "failed" && processedCount !== 0)) {
+      res.status(400).json({ success: false, message: "Invalid CSV import audit details." });
+      return;
+    }
+
+    const { data: existingLog, error: existingLogError } = await access.supabase
+      .from("audit_logs")
+      .select("id")
+      .eq("action", "forecast.dataset.imported")
+      .contains("metadata", { importId })
+      .maybeSingle();
+    if (existingLogError) throw existingLogError;
+    if (existingLog) {
+      res.json({ success: true, alreadyLogged: true });
+      return;
+    }
+
+    const summary = outcome === "complete"
+      ? `Imported forecasting CSV ${fileName}: ${insertedCount} rows saved, ${duplicateCount} duplicates skipped.`
+      : outcome === "partial"
+        ? `Partially imported forecasting CSV ${fileName}: ${processedCount} of ${fileRowCount} rows processed, ${insertedCount} saved, ${duplicateCount} duplicates skipped.`
+        : `Forecasting CSV import failed before any rows were processed: ${fileName}.`;
+    await writeAuditLog({
+      actorId: access.user.id,
+      action: "forecast.dataset.imported",
+      entityType: "service_history",
+      entityId: null,
+      summary,
+      metadata: {
+        importId,
+        fileName,
+        outcome,
+        fileRowCount,
+        processedCount,
+        insertedCount,
+        duplicateCount,
+      },
+    });
+    res.status(201).json({ success: true, alreadyLogged: false });
+  } catch (error) {
+    console.error("Forecast CSV import audit failed:", error);
+    res.status(500).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Unable to write the CSV import audit record.",
+    });
   }
 });
 
@@ -607,7 +722,12 @@ forecastRouter.post("/dataset/train", async (req, res) => {
       if (!data || data.length < pageSize) break;
     }
 
-    const result = trainForecastModel(history);
+    const operationalRows = await loadOperationalForecastRows(access.supabase);
+    const trainingRows = mergeTrainingRows(history, operationalRows);
+    const result = trainForecastModel(
+      trainingRows,
+      operationalRows.length > 0 ? OPERATIONAL_MLR_FEATURES : undefined,
+    );
     const { data: savedModel, error: saveError } = await access.supabase
       .from("mlr_models")
       .insert({
@@ -635,6 +755,9 @@ forecastRouter.post("/dataset/train", async (req, res) => {
       entityId: savedModel.id,
       summary: "Trained and activated an MLR wait-time model.",
       metadata: {
+        importedRecords: history.length,
+        operationalRecords: operationalRows.length,
+        trainingRecords: trainingRows.length,
         nTrain: result.nTrain,
         nTest: result.nTest,
         maeTest: result.maeTest,
@@ -645,6 +768,9 @@ forecastRouter.post("/dataset/train", async (req, res) => {
     res.json({
       success: true,
       result: {
+        importedRecords: history.length,
+        operationalRecords: operationalRows.length,
+        trainingRecords: trainingRows.length,
         nTrain: result.nTrain,
         nTest: result.nTest,
         r2Test: result.r2Test,
@@ -717,20 +843,7 @@ forecastRouter.get("/now-serving", async (req, res) => {
         return;
       }
     }
-    const [servingRes, upcomingRes, countRes, stationRes, activeStationEntriesRes, serviceSeatsRes] = await Promise.all([
-      supabase
-        .from("queue_entries")
-        .select("id, ticket_number, customer_name, position, status, created_at, customer_service_seat_id, priority_type, arrival_type, queue_entry_services ( id, status, station_id, customer_service_seat_id, services ( name, category ) )")
-        .eq("status", "in_service")
-        .order("started_at", { ascending: true })
-        .limit(1)
-        .maybeSingle(),
-      supabase
-        .from("queue_entries")
-        .select("id, ticket_number, customer_name, position, status, created_at, customer_service_seat_id, priority_type, arrival_type, queue_entry_services ( id, status, station_id, customer_service_seat_id, services ( name, category ) )")
-        .eq("status", "waiting")
-        .order("position", { ascending: true })
-        .limit(5),
+    const [countRes, stationRes, activeStationEntriesRes, serviceSeatsRes] = await Promise.all([
       supabase
         .from("queue_entries")
         .select("id", { count: "exact", head: true })
@@ -742,7 +855,7 @@ forecastRouter.get("/now-serving", async (req, res) => {
         .order("label", { ascending: true }),
       supabase
         .from("queue_entries")
-        .select("id, ticket_number, customer_name, position, status, created_at, priority_type, arrival_type, queue_entry_services ( id, status, service_stage, service_started_at, station_id, station_queue_position, customer_service_seat_id, assigned_staff_id, preferred_staff_id, staff_update, started_at, estimated_duration, services ( name, category ) )")
+        .select("id, ticket_number, customer_name, position, status, created_at, started_at, priority_type, arrival_type, customer_service_seat_id, queue_entry_services ( id, status, service_stage, service_started_at, station_id, station_queue_position, customer_service_seat_id, assigned_staff_id, preferred_staff_id, staff_update, started_at, estimated_duration, services ( name, category ) )")
         .in("status", ["waiting", "in_service"])
         .order("position", { ascending: true, nullsFirst: false }),
       supabase
@@ -752,25 +865,17 @@ forecastRouter.get("/now-serving", async (req, res) => {
         .order("label", { ascending: true }),
     ]);
 
-    if (servingRes.error) throw servingRes.error;
-    if (upcomingRes.error) throw upcomingRes.error;
     if (countRes.error) throw countRes.error;
     if (stationRes.error) throw stationRes.error;
     if (activeStationEntriesRes.error) throw activeStationEntriesRes.error;
     if (serviceSeatsRes.error) throw serviceSeatsRes.error;
 
-    const serviceItems = [
-      ...(servingRes.data?.queue_entry_services ?? []),
-      ...(upcomingRes.data ?? []).flatMap((entry) => entry.queue_entry_services ?? []),
-      ...(activeStationEntriesRes.data ?? []).flatMap((entry) => entry.queue_entry_services ?? []),
-    ];
-    const stationIds = [...new Set(serviceItems
-      .map((item) => item.station_id)
-      .filter((id): id is string => Boolean(id)))];
-    const stationLabels = new Map<string, string>();
+    const activeEntries = activeStationEntriesRes.data ?? [];
+    const serviceItems = activeEntries.flatMap((entry) => entry.queue_entry_services ?? []);
+    const stationLabels = new Map((stationRes.data ?? []).map((station) => [station.id, station.label]));
     const assignedStaffIds = [...new Set([
       ...(stationRes.data ?? []).map((station) => station.home_staff_id),
-      ...(activeStationEntriesRes.data ?? []).flatMap((entry) =>
+      ...activeEntries.flatMap((entry) =>
         (entry.queue_entry_services ?? []).map((item) => item.assigned_staff_id)
       ),
     ].filter((id): id is string => Boolean(id)))];
@@ -786,30 +891,8 @@ forecastRouter.get("/now-serving", async (req, res) => {
       }
     }
 
-    const customerSeatIds = [...new Set(serviceItems
-      .map((item) => item.customer_service_seat_id)
-      .filter((id): id is string => Boolean(id)))];
-    const customerSeatLabels = new Map<string, string>();
-
-    if (stationIds.length > 0) {
-      const { data: stations, error: stationsError } = await supabase
-        .from("stations")
-        .select("id, label")
-        .in("id", stationIds);
-      if (stationsError) throw stationsError;
-      for (const station of stations ?? []) stationLabels.set(station.id, station.label);
-    }
-
-    if (customerSeatIds.length > 0) {
-      const { data: seats, error: seatsError } = await supabase
-        .from("customer_service_seats")
-        .select("id, label")
-        .in("id", customerSeatIds);
-      if (seatsError) throw seatsError;
-      for (const seat of seats ?? []) customerSeatLabels.set(seat.id, seat.label);
-    }
-
-    const mapQueueEntry = (entry: NonNullable<typeof servingRes.data>) => ({
+    const customerSeatLabels = new Map((serviceSeatsRes.data ?? []).map((seat) => [seat.id, seat.label]));
+    const mapQueueEntry = (entry: NonNullable<typeof activeStationEntriesRes.data>[number]) => ({
       id: entry.id,
       ticketNumber: entry.ticket_number,
       customerName: entry.customer_name,
@@ -834,7 +917,13 @@ forecastRouter.get("/now-serving", async (req, res) => {
         : null,
     });
 
-    const upcoming = (upcomingRes.data ?? []).map(mapQueueEntry);
+    const nowServingEntry = activeEntries
+      .filter((entry) => entry.status === "in_service")
+      .sort((left, right) => (left.started_at ?? "").localeCompare(right.started_at ?? ""))[0] ?? null;
+    const upcoming = activeEntries
+      .filter((entry) => entry.status === "waiting")
+      .slice(0, 5)
+      .map(mapQueueEntry);
     const isGeneralWaitingEntry = (entry: NonNullable<typeof activeStationEntriesRes.data>[number]) => {
       if (entry.status !== "waiting") return false;
       const pendingItems = (entry.queue_entry_services ?? []).filter((item) => item.status === "pending");
@@ -996,9 +1085,19 @@ forecastRouter.get("/now-serving", async (req, res) => {
             assignedStaffName: customer.assignedStaffName,
             serviceName: customer.serviceName,
             serviceSeatLabel: customer.serviceSeatLabel,
+            position: customer.stationQueuePosition ?? customer.position,
           })),
           waitingCount: station.waitingCount,
           estimatedWaitMinutes: station.estimatedWaitMinutes,
+        })),
+        waitingArea: waitingArea.map((customer) => ({
+          id: customer.id,
+          ticketNumber: customer.ticketNumber,
+          customerName: customer.customerFirstName,
+          assignedStaffName: customer.assignedStaffName,
+          serviceName: customer.serviceName,
+          serviceSeatLabel: customer.serviceSeatLabel,
+          position: customer.position,
         })),
         serviceSeats,
       });
@@ -1007,7 +1106,7 @@ forecastRouter.get("/now-serving", async (req, res) => {
 
     res.json({
       success: true,
-      nowServing: servingRes.data ? mapQueueEntry(servingRes.data) : null,
+      nowServing: nowServingEntry ? mapQueueEntry(nowServingEntry) : null,
       nextUp: upcoming[0] ?? null,
       upcoming,
       stationBoard,

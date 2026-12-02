@@ -51,12 +51,12 @@ const STATUS_LABEL: Record<SeatStatus, string> = {
   unconfigured: 'Not configured',
 };
 
-function AreaChip({ tone, text, x, y, vertical }: { tone: string; text: string; x: number; y: number; vertical?: boolean }) {
-  const w = text.length * 17 + 36;
+function AreaChip({ tone, text, x, y, vertical, compact = false }: { tone: string; text: string; x: number; y: number; vertical?: boolean; compact?: boolean }) {
+  const w = compact ? text.length * 13 + 28 : text.length * 17 + 36;
   return (
     <g transform={`translate(${x} ${y})${vertical ? ' rotate(-90)' : ''}`}>
       <rect className={`sm-chip sm-chip-${tone}`} x={-w / 2} y={-20} width={w} height={40} rx={20} />
-      <text textAnchor="middle" dominantBaseline="central" className="sm-chip-text">
+      <text textAnchor="middle" dominantBaseline="central" className={`sm-chip-text${compact ? ' sm-chip-sm' : ''}`}>
         {text}
       </text>
     </g>
@@ -217,11 +217,11 @@ export function ServiceSeatMapPicker({
           <rect x={550} y={1070} width={150} height={80} rx={14} />
           <rect x={895} y={1070} width={150} height={80} rx={14} />
         </g>
-        <AreaChip tone="hair" text="HAIR AREA" x={570} y={965} />
-        <AreaChip tone="nail" text="NAIL AREA" x={1250} y={610} />
-        <AreaChip tone="shampoo" text="SHAMPOO" x={1395} y={485} />
+        <AreaChip tone="hair" text="HAIR AREA" x={650} y={840} />
+        <AreaChip tone="nail" text="NAIL AREA" x={1250} y={770} compact />
+        <AreaChip tone="shampoo" text="SHAMPOO" x={1395} y={470} compact />
         <AreaChip tone="desk" text="FRONT DESK" x={1015} y={485} />
-        <AreaChip tone="lounge" text="CUSTOMER LOUNGE" x={625} y={1036} />
+        <AreaChip tone="lounge" text="CUSTOMER LOUNGE" x={625} y={1030} />
         {Object.entries(SEAT_LAYOUT).map(([layoutId, spot]) => {
           const option = seatsByLayout.get(layoutId);
           const seat: MapSeat = {
@@ -480,6 +480,22 @@ const SALON_MAP_CSS = `
 .sm-unconfigured .sm-cushion,
 .sm-unconfigured .sm-back { fill: var(--salon-seat-unconfigured); stroke: var(--salon-seat-unconfigured); stroke-dasharray: none; }
 .sm-unconfigured .sm-seat-num { fill: #fff; }
+.sm-wrap .sm-zone-hair, .sm-seat-picker .sm-zone-hair, .sm-wrap .sm-chip-hair { fill: var(--salon-map-area-hair); }
+.sm-wrap .sm-sw-hair { background: var(--salon-map-area-hair); }
+.sm-wrap .sm-area-hair { background: var(--salon-map-area-hair); }
+.sm-wrap .sm-zone-nail, .sm-seat-picker .sm-zone-nail, .sm-wrap .sm-chip-nail { fill: var(--salon-map-area-nail); }
+.sm-wrap .sm-sw-nail { background: var(--salon-map-area-nail); }
+.sm-wrap .sm-area-nail { background: var(--salon-map-area-nail); }
+.sm-wrap .sm-zone-desk, .sm-seat-picker .sm-zone-desk, .sm-wrap .sm-chip-desk { fill: var(--salon-map-area-desk); }
+.sm-wrap .sm-sw-desk { background: var(--salon-map-area-desk); }
+.sm-wrap .sm-area-desk { background: var(--salon-map-area-desk); }
+.sm-wrap .sm-zone-shampoo, .sm-seat-picker .sm-zone-shampoo, .sm-wrap .sm-chip-shampoo { fill: var(--salon-map-area-shampoo); }
+.sm-wrap .sm-sw-shampoo { background: var(--salon-map-area-shampoo); }
+.sm-wrap .sm-area-shampoo { background: var(--salon-map-area-shampoo); }
+.sm-wrap .sm-zone-lounge, .sm-seat-picker .sm-zone-lounge, .sm-wrap .sm-chip-lounge { fill: var(--salon-map-area-lounge); }
+.sm-wrap .sm-sw-lounge { background: var(--salon-map-area-lounge); }
+.sm-wrap .sm-area-lounge { background: var(--salon-map-area-lounge); }
+.sm-chip-text.sm-chip-sm { font-size: 19px; letter-spacing: .04em; }
 `;
 
 export default function SalonMap({
@@ -580,11 +596,11 @@ export default function SalonMap({
           {/* Shampoo beds (display only) */}
           {/* Area labels */}
           <g className="sm-chips">
-            <AreaChip tone="hair" text="HAIR AREA" x={570} y={965} />
-            <AreaChip tone="nail" text="NAIL AREA" x={1250} y={610} />
-            <AreaChip tone="shampoo" text="SHAMPOO AREA" x={1395} y={485} />
+            <AreaChip tone="hair" text="HAIR AREA" x={650} y={840} />
+            <AreaChip tone="nail" text="NAIL AREA" x={1250} y={770} compact />
+            <AreaChip tone="shampoo" text="SHAMPOO AREA" x={1395} y={470} compact />
             <AreaChip tone="desk" text="FRONT DESK" x={1015} y={485} />
-            <AreaChip tone="lounge" text="CUSTOMER LOUNGE" x={625} y={1036} />
+            <AreaChip tone="lounge" text="CUSTOMER LOUNGE" x={625} y={1030} />
           </g>
 
           {/* Seats */}

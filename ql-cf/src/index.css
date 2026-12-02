@@ -73,6 +73,11 @@
   --salon-seat-in-use: #b42345;
   --salon-seat-unavailable: #4b5563;
   --salon-seat-unconfigured: #71717a;
+  --salon-map-area-hair: var(--app-accent-soft);
+  --salon-map-area-nail: #ede7f6;
+  --salon-map-area-desk: #fff0d9;
+  --salon-map-area-shampoo: #dfeeff;
+  --salon-map-area-lounge: #dcfce7;
 }
 
 body {
@@ -1198,6 +1203,30 @@ input[type="password"]::-ms-clear {
   --dashboard-muted: var(--admin-secondary);
   --dashboard-border: var(--admin-border);
   --dashboard-raised: var(--app-surface-soft);
+  background: linear-gradient(
+    135deg,
+    var(--admin-page) 0%,
+    color-mix(in srgb, var(--app-accent-soft) 72%, var(--admin-page)) 100%
+  );
+}
+
+.admin-root .admin-dashboard-page .admin-dashboard-tile {
+  border-color: color-mix(in srgb, var(--admin-accent) 22%, var(--admin-border));
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--admin-accent) 8%, transparent);
+}
+
+.admin-root .admin-dashboard-page .admin-dashboard-tile:first-child {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--app-accent-soft) 82%, var(--admin-white)),
+    var(--admin-white)
+  );
+}
+
+.admin-root .admin-dashboard-page nav .admin-dashboard-tile > div:first-child > span {
+  border-color: color-mix(in srgb, var(--admin-accent) 22%, var(--admin-border));
+  background: var(--app-accent-soft);
+  color: var(--admin-accent);
 }
 
 .staff-workspace {
@@ -1235,29 +1264,6 @@ input[type="password"]::-ms-clear {
 
 .staff-workspace .pastel-pink-gradient-page::before {
   display: none;
-}
-
-.staff-workspace .staff-dashboard-page {
-  --staff-ink: #3b2631;
-  --staff-surface: #ffffff;
-  --staff-page: #fff6fa;
-  --staff-border: #efcbdc;
-  --staff-muted: #8c6b7a;
-  --staff-accent: #d85c93;
-  --app-canvas: #fff6fa;
-  --app-surface: #ffffff;
-  --app-surface-soft: #fff0f6;
-  --app-border: #efcbdc;
-  --app-ink: #3b2631;
-  --app-ink-muted: #8c6b7a;
-  --app-accent: #d85c93;
-  --app-accent-strong: #bd4778;
-  --app-accent-soft: #f9e3ed;
-  --app-button: #d85c93;
-  --app-button-hover: #bd4778;
-  --app-button-text: #ffffff;
-  background: linear-gradient(135deg, #fff8fb 0%, #f9e3ed 100%);
-  color: #3b2631;
 }
 
 .staff-workspace .dashboard-primary-action,
@@ -1478,55 +1484,6 @@ input[type="password"]::-ms-clear {
   border-color: var(--admin-border);
 }
 
-.admin-root [class*="bg-emerald-"],
-.admin-root [class*="bg-green-"],
-.admin-root [class*="bg-sky-"],
-.admin-root [class*="bg-blue-"],
-.admin-root [class*="bg-rose-"],
-.admin-root [class*="bg-red-"],
-.admin-root [class*="bg-amber-"],
-.admin-tv-display [class*="bg-emerald-"],
-.admin-tv-display [class*="bg-green-"],
-.admin-tv-display [class*="bg-sky-"],
-.admin-tv-display [class*="bg-blue-"],
-.admin-tv-display [class*="bg-rose-"],
-.admin-tv-display [class*="bg-red-"] {
-  background-color: var(--app-accent-soft) !important;
-  color: var(--admin-ink) !important;
-}
-
-.admin-root [class*="text-emerald-"],
-.admin-root [class*="text-green-"],
-.admin-root [class*="text-sky-"],
-.admin-root [class*="text-blue-"],
-.admin-root [class*="text-rose-"],
-.admin-root [class*="text-red-"],
-.admin-root [class*="text-amber-"],
-.admin-tv-display [class*="text-emerald-"],
-.admin-tv-display [class*="text-green-"],
-.admin-tv-display [class*="text-sky-"],
-.admin-tv-display [class*="text-blue-"],
-.admin-tv-display [class*="text-rose-"],
-.admin-tv-display [class*="text-red-"] {
-  color: var(--admin-secondary) !important;
-}
-
-.admin-root [class*="border-emerald-"],
-.admin-root [class*="border-green-"],
-.admin-root [class*="border-sky-"],
-.admin-root [class*="border-blue-"],
-.admin-root [class*="border-rose-"],
-.admin-root [class*="border-red-"],
-.admin-root [class*="border-amber-"],
-.admin-tv-display [class*="border-emerald-"],
-.admin-tv-display [class*="border-green-"],
-.admin-tv-display [class*="border-sky-"],
-.admin-tv-display [class*="border-blue-"],
-.admin-tv-display [class*="border-rose-"],
-.admin-tv-display [class*="border-red-"] {
-  border-color: var(--admin-border) !important;
-}
-
 .admin-floating-actions {
   position: fixed;
   z-index: 40;
@@ -1540,6 +1497,66 @@ input[type="password"]::-ms-clear {
 
 .admin-scroll-content {
   padding-bottom: max(6rem, calc(5rem + env(safe-area-inset-bottom)));
+}
+
+:is(.admin-root, .staff-workspace) :is(
+  [class~="overflow-auto"],
+  [class~="overflow-y-auto"],
+  [class~="overflow-x-auto"],
+  [class~="overflow-scroll"],
+  [class~="overflow-y-scroll"],
+  [class~="overflow-x-scroll"]
+) {
+  scrollbar-color: color-mix(in srgb, var(--app-ink-muted) 30%, transparent) transparent;
+  scrollbar-width: thin;
+}
+
+:is(.admin-root, .staff-workspace) :is(
+  [class~="overflow-auto"],
+  [class~="overflow-y-auto"],
+  [class~="overflow-x-auto"],
+  [class~="overflow-scroll"],
+  [class~="overflow-y-scroll"],
+  [class~="overflow-x-scroll"]
+)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+:is(.admin-root, .staff-workspace) :is(
+  [class~="overflow-auto"],
+  [class~="overflow-y-auto"],
+  [class~="overflow-x-auto"],
+  [class~="overflow-scroll"],
+  [class~="overflow-y-scroll"],
+  [class~="overflow-x-scroll"]
+)::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:is(.admin-root, .staff-workspace) :is(
+  [class~="overflow-auto"],
+  [class~="overflow-y-auto"],
+  [class~="overflow-x-auto"],
+  [class~="overflow-scroll"],
+  [class~="overflow-y-scroll"],
+  [class~="overflow-x-scroll"]
+)::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--app-ink-muted) 30%, transparent);
+  background-clip: content-box;
+}
+
+:is(.admin-root, .staff-workspace) :is(
+  [class~="overflow-auto"],
+  [class~="overflow-y-auto"],
+  [class~="overflow-x-auto"],
+  [class~="overflow-scroll"],
+  [class~="overflow-y-scroll"],
+  [class~="overflow-x-scroll"]
+)::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--app-ink-muted) 55%, transparent);
 }
 
 @media (max-width: 767px) {
@@ -1769,22 +1786,37 @@ body[data-lynq-theme="monochrome"] {
 }
 
 .lynq-app .login-page {
-  --app-canvas: #fff6fa;
-  --app-surface: #ffffff;
-  --app-border: #efcbdc;
-  --app-ink: #3b2631;
-  --app-ink-muted: #8c6b7a;
-  --app-info: #d85c93;
-  --app-button: #d85c93;
-  --app-button-hover: #bd4778;
-  --app-button-text: #ffffff;
-  background: linear-gradient(135deg, #fff8fb 0%, #f9e3ed 100%);
-  color: #3b2631;
+  background: linear-gradient(
+    135deg,
+    var(--app-canvas) 0%,
+    color-mix(in srgb, var(--app-canvas) 82%, var(--app-accent-soft)) 100%
+  );
+  color: var(--app-ink);
+}
+
+.lynq-app .login-page .login-card {
+  border-radius: 30px;
+  border-color: color-mix(in srgb, var(--app-border) 72%, transparent);
+  background: var(--app-accent-soft);
+  box-shadow: 0 24px 70px color-mix(in srgb, var(--app-ink) 12%, transparent);
+}
+
+.lynq-app .login-page .login-visual {
+  background: var(--app-accent-soft);
+}
+
+.lynq-app .login-page .login-visual-wash {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--app-accent-soft) 8%, transparent) 0%,
+    color-mix(in srgb, var(--app-accent) 16%, transparent) 58%,
+    color-mix(in srgb, var(--app-accent-strong) 38%, transparent) 100%
+  );
 }
 
 .lynq-app .login-page .login-field-control:focus-within {
-  border-color: #d85c93;
-  box-shadow: 0 0 0 1px rgb(216 92 147 / 20%);
+  border-color: var(--app-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-accent) 20%, transparent);
 }
 
 .lynq-app .login-card,

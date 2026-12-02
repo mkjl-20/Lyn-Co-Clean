@@ -77,10 +77,12 @@ export default function StaffManagementPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [editingStaff, setEditingStaff] = useState<Staff | null>(null);
   const [editFullName, setEditFullName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
   const [editContactPhone, setEditContactPhone] = useState("");
   const [editStaffRoles, setEditStaffRoles] = useState<StaffRole[]>(["hairstylist"]);
   const [isSavingStaff, setIsSavingStaff] = useState(false);
   const [openStaffActionsId, setOpenStaffActionsId] = useState<string | null>(null);
+  const [staffActionsPosition, setStaffActionsPosition] = useState<{ top: number; left: number } | null>(null);
 
   // ==========================================
   // LOAD STAFF
@@ -141,6 +143,33 @@ export default function StaffManagementPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!openStaffActionsId) return;
+
+    const closeMenu = () => {
+      setOpenStaffActionsId(null);
+      setStaffActionsPosition(null);
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-staff-actions-trigger], [data-staff-actions-menu]")) return;
+      closeMenu();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeMenu();
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("scroll", closeMenu, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("scroll", closeMenu, true);
+    };
+  }, [openStaffActionsId]);
+
   // ==========================================
   // FILTER STAFF
   // ==========================================
@@ -166,6 +195,7 @@ export default function StaffManagementPage() {
       return matchesSearch && matchesRole;
     });
   }, [staff, search, roleFilter]);
+  const openStaffActionsMember = staff.find((member) => member.id === openStaffActionsId) ?? null;
 
   // ==========================================
   // FORM CHANGE
@@ -374,10 +404,31 @@ export default function StaffManagementPage() {
     setError("");
     setEditingStaff(member);
     setEditFullName(member.full_name);
+    setEditEmail(member.email ?? "");
     setEditContactPhone(normalizePhilippinePhoneInput(member.contact_phone ?? ""));
     setEditStaffRoles(parseStaffRoles(member.staff_role).length > 0
       ? parseStaffRoles(member.staff_role)
       : ["hairstylist"]);
+  };
+
+  const toggleStaffActions = (event: React.MouseEvent<HTMLButtonElement>, staffId: string) => {
+    if (openStaffActionsId === staffId) {
+      setOpenStaffActionsId(null);
+      setStaffActionsPosition(null);
+      return;
+    }
+
+    const buttonRect = event.currentTarget.getBoundingClientRect();
+    const menuWidth = 176;
+    const menuHeight = 128;
+    const top = buttonRect.bottom + menuHeight + 4 > window.innerHeight - 8
+      ? buttonRect.top - menuHeight - 4
+      : buttonRect.bottom + 4;
+    setStaffActionsPosition({
+      top: Math.max(8, top),
+      left: Math.max(8, Math.min(buttonRect.right - menuWidth, window.innerWidth - menuWidth - 8)),
+    });
+    setOpenStaffActionsId(staffId);
   };
 
   const handleUpdateStaff = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -385,8 +436,13 @@ export default function StaffManagementPage() {
     if (!editingStaff) return;
 
     const fullName = editFullName.trim();
+    const email = editEmail.trim().toLowerCase();
     if (!fullName || fullName.length > 120) {
       setError("Enter a staff name between 1 and 120 characters.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError("Enter a valid staff email address.");
       return;
     }
     if (editContactPhone && !/^09\d{9}$/.test(editContactPhone)) {
@@ -406,6 +462,7 @@ export default function StaffManagementPage() {
         method: "PATCH",
         body: JSON.stringify({
           full_name: fullName,
+          email,
           staff_roles: editStaffRoles,
           contact_phone: editContactPhone || null,
         }),
@@ -801,48 +858,12 @@ export default function StaffManagementPage() {
                                 aria-label={`Actions for ${member.full_name}`}
                                 aria-haspopup="menu"
                                 aria-expanded={openStaffActionsId === member.id}
-                                onClick={() => setOpenStaffActionsId((current) => current === member.id ? null : member.id)}
+                                data-staff-actions-trigger
+                                onClick={(event) => toggleStaffActions(event, member.id)}
                                 className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-mist text-ink/70 transition hover:bg-porcelain hover:text-ink"
                               >
                                 <MoreVertical size={18} aria-hidden="true" />
                               </button>
-                              {openStaffActionsId === member.id && (
-                                <div role="menu" className="absolute right-0 top-full z-30 mt-1 w-44 overflow-hidden rounded-lg border border-mist bg-white p-1 text-left shadow-lg">
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenStaffActionsId(null);
-                                      openEditStaff(member);
-                                    }}
-                                    className="ui-action-edit w-full rounded-md px-3 py-2.5 text-left text-xs font-semibold transition hover:bg-porcelain"
-                                  >
-                                    Edit
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenStaffActionsId(null);
-                                      void handleResetStaffPassword(member);
-                                    }}
-                                    className="w-full rounded-md px-3 py-2.5 text-left text-xs font-semibold text-ink/75 transition hover:bg-gold-light"
-                                  >
-                                    Reset password
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenStaffActionsId(null);
-                                      void handleToggleStaffStatus(member);
-                                    }}
-                                    className={`${member.is_active ? "ui-action-danger" : "ui-action-positive"} w-full rounded-md px-3 py-2.5 text-left text-xs font-semibold transition hover:bg-porcelain`}
-                                  >
-                                    {member.is_active ? "Deactivate" : "Activate"}
-                                  </button>
-                                </div>
-                              )}
                             </div>
 
                           </td>
@@ -863,6 +884,53 @@ export default function StaffManagementPage() {
         </section>
 
       </main>
+
+      {openStaffActionsMember && staffActionsPosition && createPortal(
+        <div
+          role="menu"
+          data-staff-actions-menu
+          className="fixed z-[100] max-h-[calc(100dvh-1rem)] w-44 overflow-auto rounded-lg border border-mist bg-white p-1 text-left shadow-lg"
+          style={{ top: staffActionsPosition.top, left: staffActionsPosition.left }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpenStaffActionsId(null);
+              setStaffActionsPosition(null);
+              openEditStaff(openStaffActionsMember);
+            }}
+            className="ui-action-edit w-full rounded-md px-3 py-2.5 text-left text-xs font-semibold transition hover:bg-porcelain"
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpenStaffActionsId(null);
+              setStaffActionsPosition(null);
+              void handleResetStaffPassword(openStaffActionsMember);
+            }}
+            className="w-full rounded-md px-3 py-2.5 text-left text-xs font-semibold text-ink/75 transition hover:bg-gold-light"
+          >
+            Reset password
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpenStaffActionsId(null);
+              setStaffActionsPosition(null);
+              void handleToggleStaffStatus(openStaffActionsMember);
+            }}
+            className={`${openStaffActionsMember.is_active ? "ui-action-danger" : "ui-action-positive"} w-full rounded-md px-3 py-2.5 text-left text-xs font-semibold transition hover:bg-porcelain`}
+          >
+            {openStaffActionsMember.is_active ? "Deactivate" : "Activate"}
+          </button>
+        </div>,
+        document.body,
+      )}
 
       {/* ======================================
           CREATE STAFF MODAL
@@ -891,6 +959,18 @@ export default function StaffManagementPage() {
                     value={editFullName}
                     onChange={(event) => setEditFullName(event.target.value)}
                     maxLength={120}
+                    required
+                    className="w-full rounded-lg border border-mist px-3 py-2 text-sm text-ink outline-none focus:border-sage"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-staff-email" className="mb-1 block text-sm font-medium text-ink">Email address</label>
+                  <input
+                    id="edit-staff-email"
+                    type="email"
+                    value={editEmail}
+                    onChange={(event) => setEditEmail(event.target.value)}
+                    maxLength={254}
                     required
                     className="w-full rounded-lg border border-mist px-3 py-2 text-sm text-ink outline-none focus:border-sage"
                   />

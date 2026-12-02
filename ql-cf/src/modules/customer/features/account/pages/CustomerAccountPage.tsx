@@ -76,6 +76,22 @@ function CustomerAuthIllustration({
   );
 }
 
+function GuestQueueOption() {
+  return (
+    <div className="mt-3 space-y-2 text-center text-xs text-ink/60">
+      <p>or</p>
+      <p>
+        <Link
+          to="/join-queue"
+          className="font-semibold text-[var(--salon-brand-primary,var(--portal-theme-primary))] underline underline-offset-2"
+        >
+          Join the queue as a guest
+        </Link>
+      </p>
+    </div>
+  );
+}
+
 export function CustomerAccountPage({
   initialMode = "login",
   phoneOnly = false,
@@ -928,7 +944,9 @@ export function CustomerAccountPage({
           : "max-w-[380px] overflow-hidden rounded-none border-0 bg-[var(--portal-theme-surface)] shadow-none sm:rounded-[1.5rem] sm:border sm:border-[var(--portal-theme-border)] sm:shadow-[0_18px_50px_rgba(199,99,137,0.12)]"
       }`}>
         {customerUser && mode === "login" && !isEditingCustomerAccount && (
-          <div aria-hidden="true" className="mb-3 h-11 sm:mb-4" />
+        <header className="mb-3 sm:mb-4">
+          <h1 className="font-display text-xl font-semibold text-[var(--app-ink)]">Customer Dashboard</h1>
+        </header>
         )}
         {authLoading && !customerUser && (
         <div role="status" aria-label="Loading your account" className="mt-6 animate-pulse space-y-3">
@@ -1228,12 +1246,18 @@ export function CustomerAccountPage({
                     </div>
                   )}
                   {phoneOnly && (
-                    <p className="mt-4 border-t border-mist pt-3 text-center text-xs text-ink/60">
-                      Already have an account?{" "}
-                      <Link to="/customer-account" className="font-semibold text-[var(--salon-brand-primary,var(--portal-theme-primary))] underline underline-offset-2">
-                        Log in
-                      </Link>
-                    </p>
+                    <div className="mt-4 text-center text-xs text-ink/60">
+                      <p>
+                        Already have an account?{" "}
+                        <Link to="/customer-account" className="font-semibold text-[var(--salon-brand-primary,var(--portal-theme-primary))] underline underline-offset-2">
+                          Log in
+                        </Link>
+                      </p>
+                      <GuestQueueOption />
+                    </div>
+                  )}
+                  {!phoneOnly && (
+                    <GuestQueueOption />
                   )}
                 </>
               ) : (
@@ -1578,14 +1602,18 @@ export function CustomerAccountPage({
         </form>
 
         {mode === "login" && (
-          <>
-            <Link
-              to="/customer-signup"
-              className="mt-5 block border-t border-mist pt-4 text-center text-xs text-ink/60"
-            >
-              Don&apos;t have an account? <span className="font-semibold text-[var(--salon-brand-primary,var(--portal-theme-primary))] underline underline-offset-2">Create an account.</span>
-            </Link>
-          </>
+          <div className="mt-5 text-center text-xs text-ink/60">
+            <p>
+              Don&apos;t have an account?{" "}
+              <Link to="/customer-signup" className="font-semibold text-[var(--salon-brand-primary,var(--portal-theme-primary))] underline underline-offset-2">
+                Create an account.
+              </Link>
+            </p>
+            <GuestQueueOption />
+          </div>
+        )}
+        {mode === "register" && (
+          <GuestQueueOption />
         )}
 
             </div>

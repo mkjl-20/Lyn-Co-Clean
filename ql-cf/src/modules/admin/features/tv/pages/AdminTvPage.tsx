@@ -15,6 +15,7 @@ interface NowServingData {
     waitingCount: number;
     estimatedWaitMinutes: number;
   }[];
+  waitingArea?: StationQueueCustomer[];
 }
 
 interface StationQueueCustomer {
@@ -25,6 +26,87 @@ interface StationQueueCustomer {
   serviceSeatLabel: string | null;
   serviceName: string;
   remainingMinutes?: number;
+  position?: number | null;
+}
+
+interface TvQueueCustomer extends StationQueueCustomer {
+  stationId: string | null;
+  stationLabel: string | null;
+}
+
+function TvQueueColumn({
+  title,
+  kind,
+  customers,
+  totalCount,
+  emptyMessage,
+  highlightedStations,
+}: {
+  title: string;
+  kind: "serving" | "waiting";
+  customers: TvQueueCustomer[];
+  totalCount: number;
+  emptyMessage: string;
+  highlightedStations: Set<string>;
+}) {
+  const hiddenCount = Math.max(totalCount - customers.length, 0);
+
+  return (
+    <section className="flex min-h-0 min-w-0 flex-col" aria-label={title}>
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--app-border)] pb-2">
+        <h2 className={`text-sm font-bold uppercase tracking-[0.12em] sm:text-base ${kind === "serving" ? "text-emerald-700" : "text-sky-800"}`}>
+          {title}
+        </h2>
+        <span className="rounded-full bg-[var(--app-surface-soft)] px-2.5 py-1 text-xs font-bold tabular-nums text-ink">
+          {totalCount}
+        </span>
+      </header>
+      {customers.length === 0 ? (
+        <p className="flex min-h-32 flex-1 items-center justify-center px-2 text-center text-sm text-ink/50">
+          {emptyMessage}
+        </p>
+      ) : (
+        <div className="mt-3 grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2 2xl:grid-cols-3">
+          {customers.map((customer) => (
+            <article
+              key={customer.id}
+              className={`flex aspect-square min-w-0 flex-col overflow-hidden rounded-lg border bg-[var(--app-surface)] p-3 shadow-sm sm:p-4 ${
+                kind === "serving" ? "border-emerald-500/40" : "border-sky-500/40"
+              } ${customer.stationId && highlightedStations.has(customer.stationId) ? "ring-4 ring-amber-400" : ""}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className={`text-[9px] font-bold uppercase tracking-[0.12em] sm:text-[10px] ${kind === "serving" ? "text-emerald-700" : "text-sky-800"}`}>
+                  {kind === "serving" ? "Serving" : "Waiting"}
+                </span>
+                <strong className="shrink-0 text-xl font-bold tabular-nums text-ink sm:text-2xl">
+                  {formatTicketNumber(customer.ticketNumber)}
+                </strong>
+              </div>
+              <p className="mt-1 truncate text-sm font-bold text-ink sm:text-base">{customer.customerName}</p>
+              <p className="truncate text-[10px] text-ink/55 sm:text-xs">{customer.serviceName}</p>
+              <dl className="mt-auto grid grid-cols-2 gap-x-2 gap-y-1.5 pt-2">
+                <div className="min-w-0">
+                  <dt className="text-[8px] font-semibold uppercase tracking-wide text-ink/45 sm:text-[9px]">Staff</dt>
+                  <dd className="truncate text-[10px] font-semibold text-ink sm:text-xs">{customer.assignedStaffName ?? "Unassigned"}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[8px] font-semibold uppercase tracking-wide text-ink/45 sm:text-[9px]">Station</dt>
+                  <dd className="truncate text-[10px] font-semibold text-ink sm:text-xs">{customer.stationLabel ?? "Unassigned"}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-[8px] font-semibold uppercase tracking-wide text-ink/45 sm:text-[9px]">Seat</dt>
+                  <dd className="truncate text-[10px] font-semibold text-ink sm:text-xs">{customer.serviceSeatLabel ?? "Not assigned"}</dd>
+                </div>
+              </dl>
+            </article>
+          ))}
+        </div>
+      )}
+      {hiddenCount > 0 && (
+        <p className="shrink-0 pt-2 text-center text-xs text-ink/55">+{hiddenCount} more in line</p>
+      )}
+    </section>
+  );
 }
 
 export function AdminTvPage() {
@@ -115,6 +197,35 @@ export function AdminTvPage() {
     setSoundEnabled(next);
   }
 
+  const servingCustomers: TvQueueCustomer[] = display?.stationBoard.flatMap((station) => (
+    station.current
+      ? [{
+        ...station.current,
+        assignedStaffName: station.current.assignedStaffName ?? station.staffName,
+        stationId: station.id,
+        stationLabel: station.label,
+      }]
+      : []
+  )) ?? [];
+  const waitingCustomers: TvQueueCustomer[] = [
+    ...(display?.stationBoard.flatMap((station) => station.nextUp.map((customer) => ({
+      ...customer,
+      stationId: station.id,
+      stationLabel: station.label,
+    }))) ?? []),
+    ...(display?.waitingArea ?? []).map((customer) => ({
+      ...customer,
+      stationId: null,
+      stationLabel: null,
+    })),
+  ].sort((left, right) =>
+    (left.position ?? Number.MAX_SAFE_INTEGER) - (right.position ?? Number.MAX_SAFE_INTEGER)
+    || left.ticketNumber - right.ticketNumber
+  );
+  const totalWaitingCount = display
+    ? display.stationBoard.reduce((count, station) => count + station.waitingCount, 0) + (display.waitingArea?.length ?? 0)
+    : 0;
+
   return (
     <main className="admin-tv-display tv-display tv-station-board tv-board h-full min-h-0 overflow-hidden p-4 text-ink sm:p-7">
       <div className="mx-auto flex h-full min-h-0 max-w-[1600px] flex-col">
@@ -138,72 +249,36 @@ export function AdminTvPage() {
 
         <section className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden">
           {!display ? (
-            <div role="status" aria-label="Loading live queue" className="mt-5 grid animate-pulse gap-3">
-              {Array.from({ length: 3 }, (_, index) => (
-                <div key={index} aria-hidden="true" className="grid min-h-32 gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 sm:grid-cols-[1fr_1.2fr_1.2fr] sm:p-4">
-                  <div className="rounded-lg bg-[var(--app-surface-soft)]" />
-                  <div className="rounded-lg bg-[var(--app-surface-soft)]" />
-                  <div className="rounded-lg bg-[var(--app-surface-soft)]" />
-                </div>
+            <div role="status" aria-label="Loading live queue" className="grid min-h-0 flex-1 grid-cols-2 gap-3">
+              {["Serving", "Waiting"].map((title) => (
+                <section key={title} aria-label={`${title} line`} className="min-w-0">
+                  <h2 className="border-b border-[var(--app-border)] pb-2 text-sm font-bold uppercase tracking-wide">{title}</h2>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {[0, 1].map((index) => (
+                      <div key={index} aria-hidden="true" className="aspect-square animate-pulse rounded-lg border border-[var(--app-border)] bg-[var(--app-surface-soft)]" />
+                    ))}
+                  </div>
+                </section>
               ))}
             </div>
-          ) : display.stationBoard.every((station) => !station.current && station.nextUp.length === 0) ? (
-            <p className="tv-board-empty mt-5 text-lg">No customers are currently being served or waiting.</p>
           ) : (
-            <div className="tv-queue-groups space-y-3 overflow-y-auto">
-              {display.stationBoard
-                .map((station) => (
-                  <section
-                    key={station.id}
-                    className={`admin-tv-station-row tv-queue-group grid gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 transition-colors sm:p-4 ${highlightedStations.has(station.id) ? "is-highlighted" : ""}`}
-                  >
-                    <header className="flex min-w-0 items-center justify-between gap-3 xl:flex-col xl:items-start xl:justify-center">
-                      <div className="min-w-0">
-                        <h2 className="truncate text-lg font-bold text-ink sm:text-xl">{station.label}</h2>
-                        <p className="text-xs font-medium text-ink/55 sm:text-sm">{station.category}</p>
-                      </div>
-                      <p className="shrink-0 text-right text-xs font-semibold text-ink/65 xl:text-left">
-                        {station.staffName ?? station.current?.assignedStaffName ?? station.nextUp[0]?.assignedStaffName ?? "Staff unassigned"}
-                      </p>
-                    </header>
-
-                    <div className="min-w-0 border-t border-[var(--app-border)] pt-2 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0">
-                      <p className="text-[10px] font-bold tracking-[0.12em] text-emerald-700 sm:text-xs">IN SERVICE</p>
-                      {station.current ? (
-                        <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                          <strong className="text-2xl font-bold text-ink sm:text-3xl">{formatTicketNumber(station.current.ticketNumber)}</strong>
-                          <span className="truncate text-sm font-semibold text-ink sm:text-base">{station.current.customerName.split(/\s+/)[0]}</span>
-                          <span className="w-full truncate text-xs text-ink/55">{station.current.serviceName}</span>
-                        </div>
-                      ) : (
-                        <p className="mt-1 text-sm text-ink/45">None</p>
-                      )}
-                    </div>
-
-                    <div className="min-w-0 border-t border-[var(--app-border)] pt-2 xl:border-l xl:pt-0 xl:pl-4">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-[10px] font-bold tracking-[0.12em] text-sky-800 sm:text-xs">WAITING</h3>
-                        <span className="text-xs font-semibold text-ink/55">{station.waitingCount}</span>
-                      </div>
-                      {station.nextUp.length > 0 ? (
-                        <ol className="mt-1 flex flex-wrap gap-2">
-                          {station.nextUp.map((customer, index) => (
-                            <li key={customer.id} className="flex min-w-[130px] items-center gap-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-canvas)] px-2.5 py-1.5">
-                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-100 text-[10px] font-bold text-sky-900">{index + 1}</span>
-                              <strong className="shrink-0 text-sm text-ink">{formatTicketNumber(customer.ticketNumber)}</strong>
-                              <span className="truncate text-xs text-ink/70">{customer.customerName.split(/\s+/)[0]}</span>
-                            </li>
-                          ))}
-                        </ol>
-                      ) : (
-                        <p className="mt-1 text-sm text-ink/45">None</p>
-                      )}
-                      {station.waitingCount > station.nextUp.length && (
-                        <p className="mt-1 text-[10px] text-ink/50">+{station.waitingCount - station.nextUp.length} more</p>
-                      )}
-                    </div>
-                  </section>
-                ))}
+            <div className="grid min-h-0 flex-1 grid-cols-2 gap-3 sm:gap-5">
+              <TvQueueColumn
+                title="Serving now"
+                kind="serving"
+                customers={servingCustomers}
+                totalCount={servingCustomers.length}
+                emptyMessage="No customers are being served."
+                highlightedStations={highlightedStations}
+              />
+              <TvQueueColumn
+                title="Waiting line"
+                kind="waiting"
+                customers={waitingCustomers}
+                totalCount={totalWaitingCount}
+                emptyMessage="No customers are waiting."
+                highlightedStations={highlightedStations}
+              />
             </div>
           )}
         </section>

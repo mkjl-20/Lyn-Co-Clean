@@ -15,14 +15,12 @@ export function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const { loginWithUsername, } = useAuth();
-  const { logoDataUrl } = useSalonBranding();
+  const { logoDataUrl, bannerDataUrl } = useSalonBranding();
   const navigate = useNavigate();
   const location = useLocation();
-  const loginTitle = location.pathname === "/lyn-co/admin/login"
-    ? "Lyn & Co Admin sign in"
-    : location.pathname === "/lyn-co/staff/login"
-      ? "Lyn & Co Staff sign in"
-      : "Lyn & Co sign in";
+  const loginTitle = "Sign in";
+  const loginDescription = "Admin and staff access only.";
+  const fallbackBanner = "/salon-login-illustration.svg";
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -81,20 +79,36 @@ export function LoginPage() {
         }
       `}</style>
 
-      <main className="login-card flex w-full max-w-[420px] flex-col items-center justify-center gap-6 overflow-hidden rounded-[24px] border border-[var(--app-border)] bg-[var(--app-surface)] px-6 py-8 shadow-[var(--app-shadow)] sm:px-10 lg:min-h-[496px] lg:max-w-[846px] lg:flex-row lg:justify-between lg:gap-0 lg:p-5">
-        <aside className="login-logo-panel flex h-28 w-full max-w-[300px] shrink-0 items-center justify-center overflow-hidden bg-transparent p-2 lg:aspect-square lg:h-auto lg:w-[55%] lg:max-w-[417px] lg:p-8">
-          <SalonLogoImage
-            src={logoDataUrl || DEFAULT_SALON_LOGO_SRC}
-            alt="Lyn & Co Salon and Spa logo"
-            className="theme-aware-image h-full w-full object-contain"
+      <main className="login-card flex w-full max-w-[420px] flex-col items-center justify-center overflow-hidden rounded-[24px] border-0 bg-[var(--app-surface)] shadow-[var(--app-shadow)] sm:max-w-[500px] lg:min-h-[496px] lg:max-w-[846px] lg:flex-row lg:p-0">
+        <aside className="login-visual relative flex h-44 w-full shrink-0 overflow-hidden lg:h-[496px] lg:w-[55%]">
+          <img
+            src={bannerDataUrl || fallbackBanner}
+            alt=""
+            aria-hidden="true"
+            className="theme-aware-image absolute inset-0 h-full w-full object-cover"
+            onError={(event) => {
+              if (event.currentTarget.src.endsWith(fallbackBanner)) return;
+              event.currentTarget.src = fallbackBanner;
+            }}
           />
+          <div className="login-visual-wash absolute inset-0" />
+          <div className="absolute left-5 top-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-white/95 p-2 shadow-sm">
+            <SalonLogoImage
+              src={logoDataUrl || DEFAULT_SALON_LOGO_SRC}
+              alt="Lyn & Co Salon and Spa logo"
+              className="h-full w-full object-contain"
+            />
+          </div>
         </aside>
-        <section className="flex w-full items-center justify-center lg:w-[45%]">
-          <div className="login-form-panel w-full max-w-[240px]">
-            <h1 className="mb-5 text-center font-display text-xl font-semibold text-[var(--app-ink)]">
+        <section className="relative z-10 flex w-full items-center justify-center rounded-[24px] bg-[var(--app-surface)] px-6 py-8 text-center sm:px-10 lg:-ml-6 lg:w-[calc(45%+1.5rem)] lg:self-stretch lg:px-10 lg:py-12">
+          <div className="login-form-panel w-full max-w-[340px]">
+            <h1 className="mb-3 text-center font-display text-3xl font-semibold text-[var(--app-ink)]">
               {loginTitle}
             </h1>
-            <form onSubmit={handleSubmit} noValidate autoComplete="off" className="space-y-2.5">
+            <p className="mb-7 text-center text-sm leading-6 text-[var(--app-ink-muted)]">
+              {loginDescription}
+            </p>
+            <form onSubmit={handleSubmit} noValidate autoComplete="off" className="space-y-3">
               <div className="space-y-2.5">
                 <div className={`login-field-control relative h-12 rounded-[10px] border bg-[var(--app-surface)] transition ${fieldErrors.username || credentialsError ? "has-error border-danger" : "border-[var(--app-border)]"}`}>
                   <input
@@ -114,7 +128,7 @@ export function LoginPage() {
                     className="h-full w-full appearance-none rounded-[10px] bg-transparent px-4 py-3 text-sm leading-5 text-[var(--app-ink)] outline-none placeholder:text-[var(--app-ink-muted)]"
                   />
                 </div>
-                {fieldErrors.username && <p id="username-error" role="alert" className="login-field-error text-xs text-danger">{fieldErrors.username}</p>}
+                {fieldErrors.username && <p id="username-error" role="alert" className="login-field-error text-center text-xs text-danger">{fieldErrors.username}</p>}
 
                 <div className={`login-field-control relative h-12 rounded-[10px] border bg-[var(--app-surface)] transition ${fieldErrors.password ? "has-error border-danger" : "border-[var(--app-border)]"}`}>
                   <input
@@ -138,8 +152,12 @@ export function LoginPage() {
                     onToggle={() => setShowPassword((previous) => !previous)}
                   />
                 </div>
-                {fieldErrors.password && <p id="password-error" role="alert" className="login-field-error text-xs text-danger">{fieldErrors.password}</p>}
+                {fieldErrors.password && <p id="password-error" role="alert" className="login-field-error text-center text-xs text-danger">{fieldErrors.password}</p>}
               </div>
+
+              <p className="pt-2 text-right text-xs text-[var(--app-ink-muted)]">
+                Forgot password? <span className="font-semibold text-[var(--app-accent)]">Contact admin</span>
+              </p>
 
               <button
                 type="submit"

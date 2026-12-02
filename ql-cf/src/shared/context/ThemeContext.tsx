@@ -10,10 +10,10 @@ function readTheme(storageKey: string, legacyStorageKey: string): Theme {
   try {
     const savedTheme = window.localStorage.getItem(storageKey)
       ?? window.localStorage.getItem(legacyStorageKey);
-    return THEMES.includes(savedTheme as Theme) ? savedTheme as Theme : "monochrome";
+    return THEMES.includes(savedTheme as Theme) ? savedTheme as Theme : "rose";
   } catch (error) {
     console.error("Unable to read the saved theme preference.", error);
-    return "monochrome";
+    return "rose";
   }
 }
 

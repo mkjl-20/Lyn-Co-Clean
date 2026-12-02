@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { UserRound } from "lucide-react";
 import { apiRequest } from "@/shared/lib/apiClient";
 import { StatusBadge } from "@/shared/components/StatusBadge";
 import { DashboardSkeletonGrid } from "@/shared/components/DashboardSkeletonGrid";
 import { formatTicketNumber } from "@/shared/lib/ticketNumber";
+import { subscribeToQueueChanges } from "../services/queueAdminService";
 
 interface StationQueueCustomer {
   id: string;
@@ -42,8 +43,16 @@ export function StationQueueBoard({
   const [waitingArea, setWaitingArea] = useState<StationQueueCustomer[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const refreshInFlight = useRef(false);
+  const refreshPending = useRef(false);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async function refreshQueueRequest() {
+    if (refreshInFlight.current) {
+      refreshPending.current = true;
+      return;
+    }
+
+    refreshInFlight.current = true;
     try {
       const data = await apiRequest<StationQueueResponse>("/api/forecast/now-serving");
       setStations(data.stationBoard);
@@ -53,15 +62,23 @@ export function StationQueueBoard({
       setErrorMessage(error instanceof Error ? error.message : "Unable to load station queues.");
     } finally {
       setIsLoading(false);
+      refreshInFlight.current = false;
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        void refreshQueueRequest();
+      }
     }
   }, []);
 
   useEffect(() => {
     const initialRefresh = window.setTimeout(() => void refresh(), 0);
-    const timer = window.setInterval(() => void refresh(), 10_000);
+    const unsubscribe = subscribeToQueueChanges(refresh);
+    const timer = window.setInterval(() => void refresh(), 30_000);
     return () => {
+      refreshPending.current = false;
       window.clearTimeout(initialRefresh);
       window.clearInterval(timer);
+      unsubscribe();
     };
   }, [refresh, refreshVersion]);
 
@@ -69,7 +86,7 @@ export function StationQueueBoard({
     <section className="admin-stations-panel rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-5 shadow-[var(--app-shadow)]" aria-busy={isLoading}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-display text-lg font-semibold text-ink">Live queue by station</h2>
-        <p className="text-sm text-ink/55">Updates every 10 seconds</p>
+        <p className="text-sm text-ink/55">Live updates · 30-second fallback refresh</p>
       </div>
       {errorMessage ? (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3" role="alert">

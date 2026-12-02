@@ -7,7 +7,7 @@ export function BrandThemeLoader({ children }: { children: ReactNode }) {
   const [logoDataUrl, setLogoDataUrl] = useState("");
   const [bannerDataUrl, setBannerDataUrl] = useState("");
   const [queueUrl, setQueueUrl] = useState("");
-  const [loadedThemeColor, setLoadedThemeColor] = useState<BrandTheme>("monochrome");
+  const [loadedThemeColor, setLoadedThemeColor] = useState<BrandTheme>("rose");
 
   useEffect(() => {
     document.title = "Lyn & Co Salon and Spa";
@@ -25,7 +25,7 @@ export function BrandThemeLoader({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    void fetch(`${import.meta.env.VITE_API_URL ?? ""}/api/catalog/theme`)
+    void fetch(`${import.meta.env.VITE_API_URL ?? ""}/api/catalog/theme`, { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error(`Theme request failed with status ${response.status}.`);
         return response.json() as Promise<{ themeColor?: unknown; logoDataUrl?: unknown; bannerDataUrl?: unknown; queueUrl?: unknown }>;

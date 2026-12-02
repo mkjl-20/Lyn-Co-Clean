@@ -110,7 +110,7 @@ export function AdminDashboardPage() {
       <div className="flex min-h-full w-full flex-col justify-start gap-2 px-3 pb-10 pt-10 sm:gap-3 sm:px-4 sm:pb-10 sm:pt-12 lg:px-5 lg:pt-12">
         <header className="admin-page-heading mb-2 flex flex-wrap items-end justify-between gap-1">
           <div>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Overview</h1>
+            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Admin Dashboard</h1>
           </div>
           <p className="text-xs text-[var(--dashboard-muted)]">
             {new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date())}

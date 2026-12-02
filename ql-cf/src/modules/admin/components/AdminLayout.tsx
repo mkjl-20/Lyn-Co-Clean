@@ -88,19 +88,19 @@ export function AdminLayout() {
       />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
         <header className="admin-mobile-header z-30 flex h-14 shrink-0 items-center gap-3 border-b border-[var(--admin-border)] px-4 md:hidden">
-          <button
-            type="button"
-            aria-label="Expand admin navigation"
-            onClick={() => setIsMobileOpen(true)}
-            className="flex h-11 w-11 items-center justify-center rounded-md bg-transparent text-[#0a0a0a] transition-colors hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0a0a0a]"
-          >
-            <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-          <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <button
+              type="button"
+              aria-label="Expand admin navigation"
+              onClick={() => setIsMobileOpen(true)}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-transparent text-[var(--app-ink)] transition-colors hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] md:hidden"
+            >
+              <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
             <SalonLogoImage
               src={logoSrc}
               alt="Lyn & Co Salon and Spa"
-              className="h-8 w-full object-contain object-left"
+              className="h-8 w-32 object-contain object-left md:hidden"
             />
           </div>
         </header>

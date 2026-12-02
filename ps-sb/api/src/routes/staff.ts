@@ -188,9 +188,23 @@ staffRouter.patch("/:staffId", async (req, res) => {
       return;
     }
 
-    const { full_name: fullName, is_active: isActive, contact_phone: contactPhoneInput } = req.body ?? {};
+    const {
+      full_name: fullName,
+      is_active: isActive,
+      contact_phone: contactPhoneInput,
+      email: emailInput,
+    } = req.body ?? {};
     const staffRolesInput = req.body?.staff_roles ?? req.body?.staff_role;
     const updates: Record<string, string | boolean | null> = {};
+    let cleanEmail: string | undefined;
+    if (emailInput !== undefined) {
+      if (typeof emailInput !== "string" || emailInput.trim().length > 254
+        || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim())) {
+        res.status(400).json({ success: false, message: "Enter a valid staff email address." });
+        return;
+      }
+      cleanEmail = emailInput.trim().toLowerCase();
+    }
     if (fullName !== undefined) {
       if (typeof fullName !== "string" || !fullName.trim() || fullName.trim().length > 120) {
         res.status(400).json({ success: false, message: "Enter a staff name between 1 and 120 characters." });
@@ -221,20 +235,89 @@ staffRouter.patch("/:staffId", async (req, res) => {
       }
       updates.is_active = isActive;
     }
-    if (Object.keys(updates).length === 0) {
+    let previousAuthEmail: string | null = null;
+    let emailChanged = false;
+    let currentStaffProfile: {
+      id: string;
+      username: string;
+      full_name: string;
+      account_role: string;
+      staff_role: string | null;
+      contact_phone: string | null;
+      is_active: boolean;
+    } | null = null;
+    if (cleanEmail !== undefined) {
+      const { data: currentStaff, error: currentStaffError } = await supabase
+        .from("profiles")
+        .select("id, username, full_name, account_role, staff_role, contact_phone, is_active")
+        .eq("id", req.params.staffId)
+        .eq("account_role", "staff")
+        .maybeSingle();
+      if (currentStaffError) throw currentStaffError;
+      if (!currentStaff) {
+        res.status(404).json({ success: false, message: "Staff account not found." });
+        return;
+      }
+      currentStaffProfile = currentStaff;
+
+      const { data: authData, error: authLookupError } = await supabase.auth.admin.getUserById(req.params.staffId);
+      if (authLookupError) throw authLookupError;
+      if (!authData.user) {
+        res.status(404).json({ success: false, message: "Staff login account not found." });
+        return;
+      }
+      previousAuthEmail = authData.user.email ?? null;
+      if (previousAuthEmail?.trim().toLowerCase() !== cleanEmail) {
+        const { error: emailUpdateError } = await supabase.auth.admin.updateUserById(req.params.staffId, {
+          email: cleanEmail,
+          email_confirm: true,
+        });
+        if (emailUpdateError) {
+          const isDuplicateEmail = /already|registered|exists|duplicate/i.test(emailUpdateError.message);
+          res.status(isDuplicateEmail ? 409 : 400).json({
+            success: false,
+            message: isDuplicateEmail ? "That email already belongs to an account." : emailUpdateError.message,
+          });
+          return;
+        }
+        emailChanged = true;
+      }
+    }
+    if (Object.keys(updates).length === 0 && !emailChanged) {
       res.status(400).json({ success: false, message: "Provide a name, role, or account status to update." });
       return;
     }
 
-    const { data: staff, error } = await supabase
-      .from("profiles")
-      .update(updates)
-      .eq("id", req.params.staffId)
-      .eq("account_role", "staff")
-      .select("id, username, full_name, account_role, staff_role, contact_phone, is_active")
-      .maybeSingle();
-    if (error) throw error;
+    const rollbackEmailUpdate = async () => {
+      if (!emailChanged) return;
+      if (!previousAuthEmail) {
+        console.error("Unable to roll back staff email update because the previous email was missing.");
+        return;
+      }
+      const { error: rollbackError } = await supabase.auth.admin.updateUserById(req.params.staffId, {
+        email: previousAuthEmail,
+        email_confirm: true,
+      });
+      if (rollbackError) console.error("Unable to roll back staff email update:", rollbackError);
+    };
+
+    let staff = currentStaffProfile;
+    if (Object.keys(updates).length > 0) {
+      const { data: updatedStaff, error } = await supabase
+        .from("profiles")
+        .update(updates)
+        .eq("id", req.params.staffId)
+        .eq("account_role", "staff")
+        .select("id, username, full_name, account_role, staff_role, contact_phone, is_active")
+        .maybeSingle();
+      if (error) {
+        await rollbackEmailUpdate();
+        throw error;
+      }
+      staff = updatedStaff;
+    }
     if (!staff) {
+      await rollbackEmailUpdate();
       res.status(404).json({ success: false, message: "Staff account not found." });
       return;
     }
@@ -244,6 +327,7 @@ staffRouter.patch("/:staffId", async (req, res) => {
       ? `${isActive ? "Activated" : "Deactivated"} staff account for ${staff.full_name}.`
       : `Updated staff account for ${staff.full_name}.`;
     const auditMetadata = { ...updates };
+    if (emailChanged && cleanEmail) auditMetadata.email = cleanEmail;
     delete auditMetadata.contact_phone;
     await writeAuditLog({
       actorId: caller.id,
