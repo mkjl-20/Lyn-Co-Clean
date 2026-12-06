@@ -259,8 +259,9 @@ export function QueueOverview({
     setFixedServiceSeatId(null);
     setStationsLoading(true);
     try {
+      const requestedSpecialist = staff.find((member) => member.id === item.preferredStaffId);
       const [stations, allStations, serviceSeats] = await Promise.all([
-        fetchAvailableStations(item.category, undefined, item.id),
+        fetchAvailableStations(item.category, action === "call" ? requestedSpecialist?.id : undefined, item.id),
         fetchStations(),
         fetchServiceSeatOptions(item.category, item.id),
       ]);
@@ -277,12 +278,12 @@ export function QueueOverview({
       const activeHairStaffId = itemEntry?.services.find((service) =>
         service.status === "in_service" && serviceLaneForCategory(service.category) === "hair"
       )?.assignedStaffId;
-      const requestedSpecialist = staff.find((member) =>
-        member.id === item.preferredStaffId && member.id !== activeHairStaffId
-      );
-      const preselectedStation = stations.find((station) => station.homeStaffId === requestedSpecialist?.id)
-        ?? stations.find((station) => station.id === item.stationId)
-        ?? stations.find((station) => station.homeStaffId !== activeHairStaffId)
+      const usableStations = stations.filter((station) => sharedHairSeat
+        || !station.defaultCustomerServiceSeatId
+        || availableSeats.some((seat) => seat.id === station.defaultCustomerServiceSeatId));
+      const preselectedStation = usableStations.find((station) => station.id === item.stationId)
+        ?? usableStations.find((station) => station.homeStaffId === requestedSpecialist?.id)
+        ?? usableStations.find((station) => station.homeStaffId !== activeHairStaffId)
         ?? (stations.length === 1 ? stations[0] : null);
       const selectedStaff = requestedSpecialist
         ?? staff.find((member) =>
@@ -913,7 +914,7 @@ export function QueueOverview({
                         </p>
                         {appointmentNotDue && appointmentAt && (
                           <p className="mt-1 text-xs text-[var(--app-ink-muted)]">
-                            Call available at {new Date(appointmentAt).toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit" })}.
+                            Call available at {new Date(appointmentAt).toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Manila" })}.
                           </p>
                         )}
                         {entry.services[0]?.id === item.id && (
@@ -1063,13 +1064,9 @@ export function QueueOverview({
                         </div>
                         {stationsLoading ? (
                           <div className="h-8 animate-pulse rounded bg-porcelain" />
-                        ) : availableStations.length === 0 || availableSeatsForSelectedStation.length === 0 ? (
+                        ) : availableStations.length === 0 ? (
                           <p className="text-[11px] text-clay">
-                            {availableStations.length === 0
-                              ? `No free stations for this category. You cannot ${assignmentAction === "call" ? "call this customer" : "start this service"} yet.`
-                              : fixedServiceSeatId
-                                ? `The fixed service seat is occupied. ${assignmentAction === "call" ? "Call the customer when it is free." : "Start the service when it is free."}`
-                                : "No free service seats for this category right now."}
+                            No station is currently available for this service and staff assignment.
                           </p>
                         ) : (
                           <>
@@ -1088,6 +1085,9 @@ export function QueueOverview({
                                 <option key={station.id} value={station.id}>{station.label}</option>
                               ))}
                             </select>
+                            {availableSeatsForSelectedStation.length === 0 && (
+                              <p role="status" className="text-xs text-clay">No eligible chair is free at this station. Choose another station if available.</p>
+                            )}
                           </>
                         )}
                         {serviceSeatOptions.length > 0 && (

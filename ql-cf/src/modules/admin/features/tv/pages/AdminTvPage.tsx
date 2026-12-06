@@ -3,54 +3,50 @@ import { apiRequest } from "@/shared/lib/apiClient";
 import { formatTicketNumber } from "@/shared/lib/ticketNumber";
 import { subscribeToQueueChanges } from "../../queue/services/queueAdminService";
 
+interface StationQueueTicket {
+  ticketNumber: number;
+  position?: number | null;
+  status?: string;
+}
+
 interface NowServingData {
   stationBoard: {
-    id: string;
-    label: string;
-    category: string;
-    staffName: string | null;
     status: "available" | "waiting" | "called" | "in_service";
-    current: StationQueueCustomer | null;
-    nextUp: StationQueueCustomer[];
-    waitingCount: number;
-    estimatedWaitMinutes: number;
+    current: StationQueueTicket | null;
+    nextUp: StationQueueTicket[];
   }[];
-  waitingArea?: StationQueueCustomer[];
+  waitingArea?: StationQueueTicket[];
 }
 
-interface StationQueueCustomer {
-  id: string;
-  ticketNumber: number;
-  customerName: string;
-  assignedStaffName: string | null;
-  serviceSeatLabel: string | null;
-  serviceName: string;
-  remainingMinutes?: number;
-  position?: number | null;
+function getTvTickets(display: NowServingData | null) {
+  const serving = new Set<number>();
+  const waiting: StationQueueTicket[] = [...(display?.waitingArea ?? [])];
+  for (const station of display?.stationBoard ?? []) {
+    if (station.current) serving.add(station.current.ticketNumber);
+    station.nextUp.forEach((ticket, index) => {
+      if (ticket.status === "called" || (!ticket.status && index === 0 && station.status === "called")) {
+        serving.add(ticket.ticketNumber);
+      } else {
+        waiting.push(ticket);
+      }
+    });
+  }
+  waiting.sort((left, right) =>
+    (left.position ?? Number.MAX_SAFE_INTEGER) - (right.position ?? Number.MAX_SAFE_INTEGER)
+    || left.ticketNumber - right.ticketNumber);
+  return {
+    serving: [...serving],
+    waiting: [...new Set(waiting.map((ticket) => ticket.ticketNumber))].filter((ticket) => !serving.has(ticket)),
+  };
 }
 
-interface TvQueueCustomer extends StationQueueCustomer {
-  stationId: string | null;
-  stationLabel: string | null;
-}
-
-function TvQueueColumn({
-  title,
-  kind,
-  customers,
-  totalCount,
-  emptyMessage,
-  highlightedStations,
-}: {
+function TvQueueColumn({ title, kind, tickets, emptyMessage, highlightedTickets }: {
   title: string;
   kind: "serving" | "waiting";
-  customers: TvQueueCustomer[];
-  totalCount: number;
+  tickets: number[];
   emptyMessage: string;
-  highlightedStations: Set<string>;
+  highlightedTickets: Set<number>;
 }) {
-  const hiddenCount = Math.max(totalCount - customers.length, 0);
-
   return (
     <section className="flex min-h-0 min-w-0 flex-col" aria-label={title}>
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--app-border)] pb-2">
@@ -58,52 +54,19 @@ function TvQueueColumn({
           {title}
         </h2>
         <span className="rounded-full bg-[var(--app-surface-soft)] px-2.5 py-1 text-xs font-bold tabular-nums text-ink">
-          {totalCount}
+          {tickets.length}
         </span>
       </header>
-      {customers.length === 0 ? (
-        <p className="flex min-h-32 flex-1 items-center justify-center px-2 text-center text-sm text-ink/50">
-          {emptyMessage}
-        </p>
+      {tickets.length === 0 ? (
+        <p className="flex min-h-32 flex-1 items-center justify-center px-2 text-center text-sm text-ink/50">{emptyMessage}</p>
       ) : (
-        <div className="mt-3 grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2 2xl:grid-cols-3">
-          {customers.map((customer) => (
-            <article
-              key={customer.id}
-              className={`flex aspect-square min-w-0 flex-col overflow-hidden rounded-lg border bg-[var(--app-surface)] p-3 shadow-sm sm:p-4 ${
-                kind === "serving" ? "border-emerald-500/40" : "border-sky-500/40"
-              } ${customer.stationId && highlightedStations.has(customer.stationId) ? "ring-4 ring-amber-400" : ""}`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <span className={`text-[9px] font-bold uppercase tracking-[0.12em] sm:text-[10px] ${kind === "serving" ? "text-emerald-700" : "text-sky-800"}`}>
-                  {kind === "serving" ? "Serving" : "Waiting"}
-                </span>
-                <strong className="shrink-0 text-xl font-bold tabular-nums text-ink sm:text-2xl">
-                  {formatTicketNumber(customer.ticketNumber)}
-                </strong>
-              </div>
-              <p className="mt-1 truncate text-sm font-bold text-ink sm:text-base">{customer.customerName}</p>
-              <p className="truncate text-[10px] text-ink/55 sm:text-xs">{customer.serviceName}</p>
-              <dl className="mt-auto grid grid-cols-2 gap-x-2 gap-y-1.5 pt-2">
-                <div className="min-w-0">
-                  <dt className="text-[8px] font-semibold uppercase tracking-wide text-ink/45 sm:text-[9px]">Staff</dt>
-                  <dd className="truncate text-[10px] font-semibold text-ink sm:text-xs">{customer.assignedStaffName ?? "Unassigned"}</dd>
-                </div>
-                <div className="min-w-0">
-                  <dt className="text-[8px] font-semibold uppercase tracking-wide text-ink/45 sm:text-[9px]">Station</dt>
-                  <dd className="truncate text-[10px] font-semibold text-ink sm:text-xs">{customer.stationLabel ?? "Unassigned"}</dd>
-                </div>
-                <div className="min-w-0">
-                  <dt className="text-[8px] font-semibold uppercase tracking-wide text-ink/45 sm:text-[9px]">Seat</dt>
-                  <dd className="truncate text-[10px] font-semibold text-ink sm:text-xs">{customer.serviceSeatLabel ?? "Not assigned"}</dd>
-                </div>
-              </dl>
-            </article>
+        <ul className="mt-3 grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2 2xl:grid-cols-3">
+          {tickets.map((ticket) => (
+            <li key={ticket} className={`flex min-h-20 items-center justify-center rounded-lg border bg-[var(--app-surface)] p-3 shadow-sm sm:min-h-28 ${kind === "serving" ? "border-emerald-500/40" : "border-sky-500/40"} ${highlightedTickets.has(ticket) ? "ring-4 ring-amber-400" : ""}`}>
+              <strong className="text-3xl font-bold tabular-nums text-ink sm:text-5xl">{formatTicketNumber(ticket)}</strong>
+            </li>
           ))}
-        </div>
-      )}
-      {hiddenCount > 0 && (
-        <p className="shrink-0 pt-2 text-center text-xs text-ink/55">+{hiddenCount} more in line</p>
+        </ul>
       )}
     </section>
   );
@@ -114,8 +77,8 @@ export function AdminTvPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [alertMessage, setAlertMessage] = useState("");
-  const [highlightedStations, setHighlightedStations] = useState<Set<string>>(new Set());
-  const previousTickets = useRef(new Map<string, number | null>());
+  const [highlightedTickets, setHighlightedTickets] = useState<Set<number>>(new Set());
+  const previousTickets = useRef<Set<number> | null>(null);
   const soundEnabledRef = useRef(false);
 
   useEffect(() => {
@@ -148,24 +111,18 @@ export function AdminTvPage() {
       try {
         const data = await apiRequest<NowServingData>("/api/forecast/now-serving?view=customer");
         if (!mounted) return;
-        const changes = data.stationBoard.filter((station) => {
-          const previousTicket = previousTickets.current.get(station.id);
-          const nextTicket = station.current?.ticketNumber ?? null;
-          return previousTickets.current.has(station.id) && nextTicket !== null && nextTicket !== previousTicket;
-        });
-        previousTickets.current = new Map(data.stationBoard.map((station) => [
-          station.id,
-          station.current?.ticketNumber ?? null,
-        ]));
-        if (changes.length > 0) {
-          const changedIds = changes.map((station) => station.id);
-          setHighlightedStations((current) => new Set([...current, ...changedIds]));
+        const serving = getTvTickets(data).serving;
+        const previous = previousTickets.current;
+        const newTickets = previous ? serving.filter((ticket) => !previous.has(ticket)) : [];
+        previousTickets.current = new Set(serving);
+        if (newTickets.length > 0) {
+          setHighlightedTickets((current) => new Set([...current, ...newTickets]));
           const timeout = window.setTimeout(() => {
-            setHighlightedStations((current) => new Set([...current].filter((id) => !changedIds.includes(id))));
+            setHighlightedTickets((current) => new Set([...current].filter((ticket) => !newTickets.includes(ticket))));
             activeTimeouts.delete(timeout);
           }, 8_000);
           activeTimeouts.add(timeout);
-          setAlertMessage(changes.map((station) => `${station.label}, ticket ${station.current ? formatTicketNumber(station.current.ticketNumber) : ""}`).join("; "));
+          setAlertMessage(newTickets.map(formatTicketNumber).join(", "));
           playChime();
         }
         setDisplay(data);
@@ -197,34 +154,7 @@ export function AdminTvPage() {
     setSoundEnabled(next);
   }
 
-  const servingCustomers: TvQueueCustomer[] = display?.stationBoard.flatMap((station) => (
-    station.current
-      ? [{
-        ...station.current,
-        assignedStaffName: station.current.assignedStaffName ?? station.staffName,
-        stationId: station.id,
-        stationLabel: station.label,
-      }]
-      : []
-  )) ?? [];
-  const waitingCustomers: TvQueueCustomer[] = [
-    ...(display?.stationBoard.flatMap((station) => station.nextUp.map((customer) => ({
-      ...customer,
-      stationId: station.id,
-      stationLabel: station.label,
-    }))) ?? []),
-    ...(display?.waitingArea ?? []).map((customer) => ({
-      ...customer,
-      stationId: null,
-      stationLabel: null,
-    })),
-  ].sort((left, right) =>
-    (left.position ?? Number.MAX_SAFE_INTEGER) - (right.position ?? Number.MAX_SAFE_INTEGER)
-    || left.ticketNumber - right.ticketNumber
-  );
-  const totalWaitingCount = display
-    ? display.stationBoard.reduce((count, station) => count + station.waitingCount, 0) + (display.waitingArea?.length ?? 0)
-    : 0;
+  const tickets = getTvTickets(display);
 
   return (
     <main className="admin-tv-display tv-display tv-station-board tv-board h-full min-h-0 overflow-hidden p-4 text-ink sm:p-7">
@@ -264,20 +194,18 @@ export function AdminTvPage() {
           ) : (
             <div className="grid min-h-0 flex-1 grid-cols-2 gap-3 sm:gap-5">
               <TvQueueColumn
-                title="Serving now"
+                title="Called or serving"
                 kind="serving"
-                customers={servingCustomers}
-                totalCount={servingCustomers.length}
+                tickets={tickets.serving}
                 emptyMessage="No customers are being served."
-                highlightedStations={highlightedStations}
+                highlightedTickets={highlightedTickets}
               />
               <TvQueueColumn
                 title="Waiting line"
                 kind="waiting"
-                customers={waitingCustomers}
-                totalCount={totalWaitingCount}
+                tickets={tickets.waiting}
                 emptyMessage="No customers are waiting."
-                highlightedStations={highlightedStations}
+                highlightedTickets={highlightedTickets}
               />
             </div>
           )}

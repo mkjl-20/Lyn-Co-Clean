@@ -630,8 +630,9 @@ export async function fetchAvailableStations(
 ): Promise<AvailableStation[]> {
   let occupiedQuery = supabaseClient
     .from("queue_entry_services")
-    .select("station_id, station_reserved_until")
+    .select("station_id, station_reserved_until, status, service_stage, queue_entries!inner(status)")
     .in("status", ["pending", "in_service"])
+    .in("queue_entries.status", ["waiting", "in_service"])
     .not("station_id", "is", null);
   if (serviceItemId) occupiedQuery = occupiedQuery.neq("id", serviceItemId);
 
@@ -650,8 +651,9 @@ export async function fetchAvailableStations(
   const now = Date.now();
   const occupiedIds = (occupied ?? [])
     .filter((reservation) =>
-      reservation.station_reserved_until === null
-      || new Date(reservation.station_reserved_until).getTime() > now
+      reservation.status === "in_service" || reservation.service_stage === "in_service"
+      || reservation.service_stage === "called"
+      || (reservation.station_reserved_until !== null && Date.parse(reservation.station_reserved_until) > now)
     )
     .map((reservation) => reservation.station_id);
   let eligibleStations = (stations ?? []).filter((station) =>
@@ -664,7 +666,8 @@ export async function fetchAvailableStations(
         .from("stations")
         .select("id")
         .eq("home_staff_id", staffId)
-        .eq("is_active", true),
+        .eq("is_active", true)
+        .eq("is_out_of_service", false),
       supabaseClient
         .from("staff_station_coverage_grants")
         .select("station_id")

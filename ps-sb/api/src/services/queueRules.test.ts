@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  blocksLiveStation,
   chooseEligibleServiceSeat,
   canShareHairSeatWithNailService,
   isEligibleServiceAssignee,
@@ -12,6 +13,16 @@ import {
   staffCanPerformCategory,
   staffMatchesServicePreference,
 } from "./queueRules.js";
+
+test("a waiting station assignment only blocks a station while reserved", () => {
+  const now = Date.parse("2026-12-06T04:00:00Z");
+  const waiting = { status: "pending", service_stage: "waiting", station_reserved_until: null };
+  assert.equal(blocksLiveStation(waiting, now), false);
+  assert.equal(blocksLiveStation({ ...waiting, station_reserved_until: "2026-12-06T03:59:00Z" }, now), false);
+  assert.equal(blocksLiveStation({ ...waiting, station_reserved_until: "2026-12-06T04:01:00Z" }, now), true);
+  assert.equal(blocksLiveStation({ ...waiting, service_stage: "called" }, now), true);
+  assert.equal(blocksLiveStation({ ...waiting, status: "in_service" }, now), true);
+});
 
 test("FR20/NFR6: queue ranking consistently applies appointment and customer priorities", () => {
   const rank = (arrivalType: "walk_in" | "appointment", priorityType: "regular" | "senior" | "pwd" | "vip", lateAppointment = false) =>

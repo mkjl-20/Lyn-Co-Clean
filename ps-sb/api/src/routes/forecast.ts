@@ -1211,6 +1211,7 @@ forecastRouter.get("/now-serving", async (req, res) => {
           nextUp: station.nextUp.map((customer) => ({
             id: customer.id,
             ticketNumber: customer.ticketNumber,
+            status: customer.status,
             customerName: customer.customerFirstName,
             assignedStaffName: customer.assignedStaffName,
             serviceName: customer.serviceName,

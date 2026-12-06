@@ -7,6 +7,7 @@ import { estimateEntryWait, estimateQueueWaitQuote, WaitQuoteInputError } from "
 import { enqueueQueueSmsOnce } from "../services/queueNotifications.js";
 import {
   isLateAppointment,
+  blocksLiveStation,
   canShareHairSeatWithNailService,
   resolveEffectiveArrival,
   resolveJoinStatus,
@@ -441,8 +442,9 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       ] = await Promise.all([
         supabase
           .from("queue_entry_services")
-          .select("station_id, station_reserved_until")
+          .select("station_id, station_reserved_until, status, service_stage, queue_entries!inner(status)")
           .in("status", ["pending", "in_service"])
+          .in("queue_entries.status", ["waiting", "in_service"])
           .neq("id", item.id)
           .not("station_id", "is", null),
         supabase
@@ -456,10 +458,7 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       if (stationsError) throw stationsError;
       const now = Date.now();
       const occupiedIds = new Set((occupied ?? [])
-        .filter((reservation) =>
-          reservation.station_reserved_until === null
-          || new Date(reservation.station_reserved_until).getTime() > now
-        )
+        .filter((reservation) => blocksLiveStation(reservation, now))
         .map((row) => row.station_id));
       const serviceCategory = String(service?.category ?? "");
       candidateStations = (stations ?? []).filter((station) => {
@@ -715,8 +714,9 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
         .order("label", { ascending: true }),
       supabase
         .from("queue_entry_services")
-        .select("station_id, station_reserved_until")
+        .select("station_id, station_reserved_until, status, service_stage, queue_entries!inner(status)")
         .in("status", ["pending", "in_service"])
+        .in("queue_entries.status", ["waiting", "in_service"])
         .neq("id", item.id)
         .not("station_id", "is", null),
     ]);
@@ -747,11 +747,9 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
         return;
       }
     }
+    const now = Date.now();
     const occupiedStationIds = new Set((occupiedStations ?? [])
-      .filter((reservation) =>
-        reservation.station_reserved_until === null
-        || Date.parse(reservation.station_reserved_until) > Date.now()
-      )
+      .filter((reservation) => blocksLiveStation(reservation, now))
       .map((reservation) => reservation.station_id));
     const matchingStations = (stations ?? []).filter((station) =>
       stationMatchesService(station.category, String(service?.category ?? ""))
@@ -760,10 +758,17 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
         : station.home_staff_id === null)
       && !occupiedStationIds.has(station.id)
     );
+    const matchingSeatStations = matchingStations.filter((station) =>
+      !station.default_customer_service_seat_id || seatValidation.sharedHairSeat
+      || station.default_customer_service_seat_id === requestedSeatId);
     const assignedStation = requestedStationId
       ? matchingStations.find((station) => station.id === requestedStationId)
-      : matchingStations.find((station) => station.id === item.station_id) ?? matchingStations[0];
+      : matchingSeatStations.find((station) => station.id === item.station_id) ?? matchingSeatStations[0];
     if (!assignedStation) {
+      if (!requestedStationId && matchingStations.length > 0) {
+        res.status(409).json({ success: false, message: "Choose a chair that matches one of the available stations." });
+        return;
+      }
       if (requestedStationId && !stations?.some((station) => station.id === requestedStationId)) {
         res.status(409).json({ success: false, message: "The selected station is unavailable." });
         return;

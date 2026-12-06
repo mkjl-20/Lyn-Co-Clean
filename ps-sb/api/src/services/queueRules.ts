@@ -3,6 +3,15 @@ import { getStaffServiceLanes, hasStaffRole, parseStaffRoles } from "./staffRole
 export type PriorityType = "regular" | "senior" | "pwd" | "vip";
 export type ArrivalType = "walk_in" | "appointment";
 
+export function blocksLiveStation(
+  reservation: { status: string; service_stage: string | null; station_reserved_until: string | null },
+  now: number,
+): boolean {
+  return reservation.status === "in_service" || reservation.service_stage === "in_service"
+    || reservation.service_stage === "called"
+    || (reservation.station_reserved_until !== null && Date.parse(reservation.station_reserved_until) > now);
+}
+
 export function serviceLane(category: string | null | undefined) {
   const normalized = (category ?? "").trim().toLowerCase();
   if (/hair|rebond|hairstyl|stylist|make[\s_-]?up|brows?|eyebrows?|lash/.test(normalized)) return "hair";

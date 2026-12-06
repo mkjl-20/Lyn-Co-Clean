@@ -182,6 +182,11 @@ export function StationQueueBoard({
                             )}
                           </div>
                           <p className="text-sm font-semibold text-sage-deep">Seat: {customer.serviceSeatLabel ?? "Not assigned"}</p>
+                          {customer.customerTypeTags.includes("Appointment") && (
+                            <button type="button" onClick={() => onSelectCustomer(customer.id)} className="ui-button-secondary mt-2 min-h-9 rounded-md px-3 text-xs font-semibold">
+                              Open appointment
+                            </button>
+                          )}
                         </div>
                       </li>
                     ))}
@@ -238,7 +243,7 @@ export function StationQueueBoard({
                         onClick={() => onSelectCustomer(customer.id)}
                         className="mt-2 min-h-9 rounded-md border border-[var(--app-border)] px-3 text-xs font-semibold text-sage-deep hover:bg-[var(--app-surface-soft)]"
                       >
-                        Assign staff &amp; seat
+                        {customer.customerTypeTags.includes("Appointment") ? "Open appointment" : "Assign staff & seat"}
                       </button>
                     </div>
                   </li>
