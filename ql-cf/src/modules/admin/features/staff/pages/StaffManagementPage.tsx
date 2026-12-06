@@ -1281,7 +1281,7 @@ export default function StaffManagementPage() {
                         htmlFor="password"
                         className="mb-1.5 block text-xs font-semibold text-ink"
                       >
-                        Password
+                        Temporary Password
                         <span className="ml-1 text-clay">
                           *
                         </span>
