@@ -1,6 +1,6 @@
 import { Router, type Request } from "express";
 import { writeAuditLog } from "../lib/auditLog.js";
-import { getSupabase, getSupabaseAdmin, getSupabaseForUser } from "../lib/supabase.js";
+import { getSupabase, getSupabaseAdmin, getSupabaseForUser, isMissingWaitEvidenceColumns } from "../lib/supabase.js";
 import { rateLimit, requestIpKey } from "../middleware/rateLimit.js";
 import { getAuthenticatedUser } from "./auth.js";
 import { estimateEntryWait, estimateQueueWaitQuote, WaitQuoteInputError } from "../services/forecast.js";
@@ -197,9 +197,10 @@ async function validateServiceSeatAssignment(
 
   const { data: reservations, error: reservationsError } = await supabase
     .from("queue_entry_services")
-    .select("queue_entry_id, status, service_stage, customer_seat_reserved_until")
+    .select("queue_entry_id, status, service_stage, customer_seat_reserved_until, queue_entries!inner(status)")
     .eq("customer_service_seat_id", seatId)
     .in("status", ["pending", "in_service"])
+    .in("queue_entries.status", ["waiting", "in_service"])
     .neq("id", serviceItemId);
   if (reservationsError) throw reservationsError;
   const now = Date.now();
@@ -339,6 +340,10 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
       || item.preferred_staff_id === user.id
       || entry?.preferred_staff_id === user.id
       || entry?.assigned_staff_id === user.id;
+    const canTakeUnassignedService = staffStationIds.size === 0
+      && !item.assigned_staff_id && !item.preferred_staff_id
+      && !entry?.assigned_staff_id && !entry?.preferred_staff_id
+      && staffCanPerformCategory(assignedStaff.staff_role, service?.category);
     if (callerProfile.account_role === "staff"
       && !staffMatchesServicePreference(item.preferred_staff_id, user.id)) {
       res.status(403).json({ success: false, message: "This service was requested for another staff member." });
@@ -346,7 +351,8 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
     }
     if (callerProfile.account_role === "staff"
       && !explicitlyAssigned
-      && !hasMatchingStaffStation) {
+      && !hasMatchingStaffStation
+      && !canTakeUnassignedService) {
       res.status(403).json({ success: false, message: "This customer is not assigned to you." });
       return;
     }
@@ -552,6 +558,44 @@ queueRouter.post("/service/:itemId/start", async (req, res) => {
   }
 });
 
+queueRouter.post("/:entryId/services", async (req, res) => {
+  try {
+    const user = await getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ success: false, message: "You must be logged in." });
+      return;
+    }
+    const serviceId = typeof req.body?.serviceId === "string" ? req.body.serviceId : "";
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+    if (!uuid.test(req.params.entryId) || !uuid.test(serviceId)) {
+      res.status(400).json({ success: false, message: "Choose a valid queue visit and service." });
+      return;
+    }
+    const { data: itemId, error } = await getSupabaseAdmin().rpc("append_lynq_queue_service", {
+      p_entry_id: req.params.entryId,
+      p_service_id: serviceId,
+      p_actor_id: user.id,
+    });
+    if (error) {
+      const status = error.code === "42501" ? 403
+        : error.code === "P0002" ? 404
+          : error.code === "P0001" || error.code === "23505" ? 409 : null;
+      if (!status) throw error;
+      res.status(status).json({ success: false, message: error.code === "23505" ? "This service is already on the visit." : error.message });
+      return;
+    }
+    res.status(201).json({ success: true, itemId });
+  } catch (error) {
+    console.error("Add queue service failed:", error);
+    const { code } = getErrorDetails(error);
+    const missingMigration = code === "PGRST202" || code === "42883";
+    res.status(missingMigration ? 503 : 500).json({
+      success: false,
+      message: missingMigration ? "Adding services is unavailable until the queue add-on migration is applied." : "Unable to add the service.",
+    });
+  }
+});
+
 queueRouter.post("/service/:itemId/call", async (req, res) => {
   try {
     const user = await getAuthenticatedUser(req);
@@ -617,29 +661,9 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
       ? req.body.stationId
       : null;
     const service = Array.isArray(item.services) ? item.services[0] : item.services;
-    if (profile.account_role === "staff") {
-      const { data: staffStations, error: stationsError } = await supabase
-        .from("stations")
-        .select("category")
-        .eq("home_staff_id", user.id)
-        .eq("is_active", true)
-        .eq("is_out_of_service", false);
-      if (stationsError) throw stationsError;
-      const assignedToStation = (staffStations ?? []).some((station) =>
-        stationMatchesService(station.category, String(service?.category ?? ""))
-      );
-      const explicitlyAssigned = item.assigned_staff_id === user.id
-        || item.preferred_staff_id === user.id
-        || entry?.preferred_staff_id === user.id
-        || entry?.assigned_staff_id === user.id;
-      if (!staffMatchesServicePreference(item.preferred_staff_id, user.id)) {
-        res.status(403).json({ success: false, message: "This service was requested for another staff member." });
-        return;
-      }
-      if (!explicitlyAssigned && !assignedToStation) {
-        res.status(403).json({ success: false, message: "This customer is not assigned to you." });
-        return;
-      }
+    if (profile.account_role === "staff" && !staffMatchesServicePreference(item.preferred_staff_id, user.id)) {
+      res.status(403).json({ success: false, message: "This service was requested for another staff member." });
+      return;
     }
     const seatValidation = await validateServiceSeatAssignment(
       supabase,
@@ -706,6 +730,23 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
       ...(staffStations ?? []).map((station) => station.id),
       ...coverageGrantIds,
     ]);
+    if (profile.account_role === "staff") {
+      const explicitlyAssigned = item.assigned_staff_id === user.id
+        || item.preferred_staff_id === user.id
+        || entry?.preferred_staff_id === user.id
+        || entry?.assigned_staff_id === user.id;
+      const assignedToMatchingStation = (stations ?? []).some((station) =>
+        staffStationIds.has(station.id)
+        && stationMatchesService(station.category, String(service?.category ?? "")));
+      const canTakeUnassignedService = staffStationIds.size === 0
+        && !item.assigned_staff_id && !item.preferred_staff_id
+        && !entry?.assigned_staff_id && !entry?.preferred_staff_id
+        && staffCanPerformCategory(assignedStaff.staff_role, service?.category);
+      if (!explicitlyAssigned && !assignedToMatchingStation && !canTakeUnassignedService) {
+        res.status(403).json({ success: false, message: "This customer is not assigned to you." });
+        return;
+      }
+    }
     const occupiedStationIds = new Set((occupiedStations ?? [])
       .filter((reservation) =>
         reservation.station_reserved_until === null
@@ -735,7 +776,9 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
         return;
       }
       if (requestedStationId && stations?.some((station) =>
-        station.id === requestedStationId && !staffStationIds.has(station.id)
+        station.id === requestedStationId && (staffStationIds.size > 0
+          ? !staffStationIds.has(station.id)
+          : station.home_staff_id !== null)
       )) {
         res.status(403).json({ success: false, message: "That station is assigned to another staff member." });
         return;
@@ -819,9 +862,13 @@ queueRouter.post("/service/:itemId/call", async (req, res) => {
     res.json({ success: true, serviceStage: "called", sms });
   } catch (error) {
     console.error("Call customer failed:", error);
-    res.status(500).json({
+    const details = getErrorDetails(error);
+    const assignmentConflict = details.code === "23505" || details.code === "23P01";
+    res.status(assignmentConflict ? 409 : 500).json({
       success: false,
-      message: error instanceof Error ? error.message : "Unable to call customer.",
+      message: assignmentConflict
+        ? "The selected seat or station is no longer available. Choose another and retry."
+        : "Unable to call customer. Check the API log for the underlying error.",
     });
   }
 });
@@ -1021,6 +1068,7 @@ queueRouter.post("/get-wait-quote", async (req, res) => {
       success: true,
       minutes: wait.ewtMinutes,
       method: wait.source,
+      reason: "reason" in wait ? wait.reason : undefined,
     });
   } catch (error) {
     if (error instanceof WaitQuoteInputError) {
@@ -1254,31 +1302,34 @@ queueRouter.post("/join", queueJoinRateLimit, async (req, res) => {
     let predictedWaitMinutes: number | null = null;
     let waitPredictionSource: "application_fallback" | "mlr_model" | "unavailable" = "unavailable";
     let waitCaptureWarning: string | null = null;
-    try {
-      const waitQuote = await estimateQueueWaitQuote(
+    const waitQuoteRequest = estimateQueueWaitQuote(
         orderedServices.map((service) => ({
           serviceId: service.id,
           preferredStaffId: staffByService.get(service.id) ?? null,
         })),
         effectiveArrival,
-      );
-      predictedWaitMinutes = waitQuote.ewtMinutes;
-      waitPredictionSource = waitQuote.source;
-    } catch (error) {
+    ).catch((error) => {
       console.error("Queue wait prediction snapshot failed during join:", error);
-      waitCaptureWarning = "This visit's wait estimate could not be saved for accuracy reporting.";
-    }
+      return null;
+    });
 
     const customerDeviceHash = source === "kiosk"
       ? null
       : hashCustomerDeviceToken(req.body.customerDeviceToken);
-    const { data: customerIdentityId, error: customerIdentityError } = await supabase.rpc(
+    const [{ data: customerIdentityId, error: customerIdentityError }, waitQuote] = await Promise.all([supabase.rpc(
       "get_or_create_customer_identity",
       {
         p_customer_account_id: customerAccountId,
         p_phone_number: contactNumber,
       },
-    );
+    ), waitQuoteRequest]);
+    if (waitQuote) {
+      predictedWaitMinutes = waitQuote.ewtMinutes;
+      waitPredictionSource = waitQuote.source;
+    }
+    if (predictedWaitMinutes === null) {
+      waitCaptureWarning = "This visit's wait estimate could not be saved for accuracy reporting.";
+    }
     if (customerIdentityError) throw customerIdentityError;
     if (typeof customerIdentityId !== "string") {
       throw new Error("Customer identity lookup returned an invalid response.");
@@ -1288,9 +1339,7 @@ queueRouter.post("/join", queueJoinRateLimit, async (req, res) => {
       await saveMarketingSmsPreference(contactNumber, true, "queue_join");
     }
 
-    const { data: queueEntry, error: queueError } = await supabase
-      .from("queue_entries")
-      .insert({
+    const entryValues = {
         customer_name: customerName,
         contact_number: contactNumber,
         customer_account_id: customerAccountId,
@@ -1317,9 +1366,21 @@ queueRouter.post("/join", queueJoinRateLimit, async (req, res) => {
         estimated_duration: totalDuration,
         predicted_wait_min: predictedWaitMinutes,
         additional_notes: notesForEntry || null,
-      })
+    };
+    const insertTicket = (values: typeof entryValues & { workload_wait_min?: number | null; wait_model_id?: string | null }) =>
+      supabase.from("queue_entries").insert(values)
       .select("id, ticket_number, customer_name, contact_number, preferred_staff_id, priority_type, arrival_type, appointment_at, status, estimated_duration, additional_notes, position, created_at")
       .single();
+    let result = await insertTicket({
+      ...entryValues,
+      workload_wait_min: waitQuote && "workloadWaitMinutes" in waitQuote ? waitQuote.workloadWaitMinutes : null,
+      wait_model_id: waitQuote && "modelId" in waitQuote ? waitQuote.modelId : null,
+    });
+    if (isMissingWaitEvidenceColumns(result.error)) {
+      console.warn("Queue join is using the previous schema. Apply the wait prediction evidence migration.");
+      result = await insertTicket(entryValues);
+    }
+    const { data: queueEntry, error: queueError } = result;
 
     if (queueError) {
       if (queueError.code === "23P01") {
@@ -1511,25 +1572,15 @@ queueRouter.post("/join", queueJoinRateLimit, async (req, res) => {
       }
     }
 
-    try {
-      await createCustomerIdentityReviewSuggestions({
-        supabase,
-        queueEntryId: queueEntry.id,
-        customerName,
-        contactNumber: contactNumber ?? "",
-        deviceHash: customerDeviceHash,
-      });
-    } catch (error) {
-      console.error("Customer identity review suggestion creation failed:", error);
-    }
+    void createCustomerIdentityReviewSuggestions({
+      supabase,
+      queueEntryId: queueEntry.id,
+      customerName,
+      contactNumber: contactNumber ?? "",
+      deviceHash: customerDeviceHash,
+    }).catch((error) => console.error("Customer identity review suggestion creation failed:", error));
 
     void Promise.resolve().then(async () => {
-      let wait: Awaited<ReturnType<typeof estimateEntryWait>> | null = null;
-      try {
-        wait = await estimateEntryWait(queueEntry.id);
-      } catch (error) {
-        console.error("Queue wait estimate failed after entry creation:", error);
-      }
       await enqueueQueueSmsOnce({
         entryId: queueEntry.id,
         phone: contactNumber,
@@ -1541,8 +1592,8 @@ queueRouter.post("/join", queueJoinRateLimit, async (req, res) => {
           assignedSeatLabels.length > 0
             ? `Service seat${assignedSeatLabels.length > 1 ? "s" : ""}: ${assignedSeatLabels.join(", ")}.`
             : "No service seat is available yet; please ask reception.",
-          wait?.ewtMinutes !== null && wait?.ewtMinutes !== undefined
-            ? `Est. wait ~${wait.ewtMinutes} min.`
+          predictedWaitMinutes !== null
+            ? `Est. wait ~${Math.ceil(predictedWaitMinutes)} min.`
             : "Wait estimate unavailable right now.",
         ].join(" "),
       }).catch((error) => console.error("Joined-ticket SMS enqueue failed:", error));
@@ -1606,7 +1657,7 @@ queueRouter.get("/:entryId", async (req, res) => {
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("queue_entries")
-    .select("id, ticket_number, customer_name, status, position, estimated_duration, additional_notes, created_at, contact_number, customer_service_seat_id, promotion_id, queue_entry_services ( id, status, service_stage, station_id, customer_service_seat_id, staff_update, staff_updated_at, started_at, service_started_at, completed_at, services ( name ) )")
+    .select("id, ticket_number, customer_name, status, position, predicted_wait_min, estimated_duration, additional_notes, created_at, contact_number, customer_service_seat_id, promotion_id, queue_entry_services ( id, status, service_stage, station_id, customer_service_seat_id, staff_update, staff_updated_at, started_at, service_started_at, completed_at, services ( name ) )")
     .eq("id", entryId)
     .maybeSingle();
 
@@ -1618,6 +1669,14 @@ queueRouter.get("/:entryId", async (req, res) => {
     res.status(404).json({ success: false, message: "This queue entry could not be found." });
     return;
   }
+
+  const useSavedWait = req.query.savedWait === "1" && data.predicted_wait_min !== null;
+  const liveWait = data.status === "waiting" && !useSavedWait
+    ? estimateEntryWait(entryId).catch((error) => {
+      console.error("Live customer wait estimate failed:", error);
+      return null;
+    })
+    : null;
 
   let promotionSnapshot = {
     promo_code: null as string | null,
@@ -1699,10 +1758,10 @@ queueRouter.get("/:entryId", async (req, res) => {
       .select("id", { count: "exact", head: true })
       .eq("status", "waiting")
       .lt("position", data.position);
-    peopleAhead = count ?? 0;
+    peopleAhead = count;
   }
 
-  const wait = await estimateEntryWait(entryId);
+  const wait = await liveWait;
   res.json({
     success: true,
     entry: {
@@ -1711,7 +1770,7 @@ queueRouter.get("/:entryId", async (req, res) => {
       assigned_service_seats: assignedServiceSeats,
     },
     peopleAhead,
-    wait,
+    wait: wait ?? { ewtMinutes: null, source: "unavailable" },
   });
 });
 

@@ -282,7 +282,7 @@ const REFERENCE_PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 export function CustomerJoinPage() {
   const { logoDataUrl } = useSalonBranding();
   const { salonHours, salonHoursError } = useSalonHours();
-  const { user, logout } = useAuth();
+  const { user, loading: authLoading, logout } = useAuth();
   const { notify } = useFeedback();
   const navigate = useNavigate();
   const location = useLocation();
@@ -603,7 +603,7 @@ export function CustomerJoinPage() {
           if (!active) return;
           setWaitQuoteSelection({
             key,
-            quote: quote.minutes === null ? null : quote,
+            quote,
             unavailable: quote.minutes === null,
           });
         })
@@ -933,6 +933,7 @@ export function CustomerJoinPage() {
   return (
     <div className={`customer-gradient-page customer-join-step-${activeStep} min-h-screen text-ink ${joinSource === "kiosk" ? "kiosk-queue-page" : ""}`}>
       <BookingHeader
+        authLoading={authLoading}
         activeStep={activeStep}
         logoDataUrl={logoDataUrl}
         kioskMode={joinSource === "kiosk"}
@@ -1309,7 +1310,7 @@ export function CustomerJoinPage() {
                 </label>
                 <label htmlFor="reference-photo" className="booking-upload-zone mt-3 flex min-h-32 cursor-pointer flex-col items-center justify-center gap-2 px-4 py-5 text-center text-[var(--app-ink)] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--app-accent)]">
                   <Upload size={24} strokeWidth={2} aria-hidden="true" />
-                  <span className="text-sm font-semibold">{referencePhotoDataUrl ? "Choose a different photo" : "Choose a reference photo"}</span>
+                  <span className="file-chooser-button">{referencePhotoDataUrl ? "Choose a different photo" : "Choose a reference photo"}</span>
                   <span className="text-xs text-[var(--app-ink-muted)]">JPG, PNG, or WebP · up to 5 MB</span>
                   <input
                     id="reference-photo"
@@ -1587,12 +1588,16 @@ export function CustomerJoinPage() {
                       {waitQuote?.minutes !== null && waitQuote && (
                         <div className="text-xs text-ink/70">
                           <p className="font-semibold">
-                            Estimated wait: about {Math.round(waitQuote.minutes / 5) * 5} min
+                            Estimated wait: about {Math.ceil(waitQuote.minutes)} min
                           </p>
                         </div>
                       )}
                       {!waitQuoteLoading && waitQuoteUnavailable && (
-                        <p className="text-xs text-ink/60">Wait estimate unavailable right now.</p>
+                        <p className="text-xs text-ink/60">
+                          {waitQuote?.reason === "no_eligible_staff"
+                            ? "No staff are currently available for the selected services."
+                            : "Wait estimate unavailable right now."}
+                        </p>
                       )}
                     </div>
                   </>
@@ -1849,7 +1854,7 @@ export function CustomerJoinPage() {
                   />
                   <span>
                     <span className="block text-sm font-semibold leading-relaxed">Send me promotions and package offers by text message.</span>
-                    <span className="mt-1 block text-xs text-[var(--app-ink-muted)]">Optional. Log in or create an account with this number to change your preference in System settings.</span>
+                    <span className="mt-1 block text-xs text-[var(--app-ink-muted)]">Optional.{!authLoading && (customerUser ? " You can change this preference in your account." : " Log in or create an account with this number to change your preference.")}</span>
                   </span>
                 </label>
               </div>

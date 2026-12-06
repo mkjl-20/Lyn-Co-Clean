@@ -345,7 +345,7 @@ export function AdminSettingsPage() {
                 <div className="flex flex-wrap items-center gap-3">
                   <label
                     htmlFor="salon-logo-upload"
-                    className="dashboard-primary-action inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold transition hover:opacity-90"
+                    className="file-chooser-button"
                   >
                     <ImagePlus size={16} aria-hidden="true" />
                     {settings.logoDataUrl ? "Choose a different logo" : "Upload salon logo"}
@@ -398,7 +398,7 @@ export function AdminSettingsPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <label
                     htmlFor="customer-banner-upload"
-                    className="dashboard-primary-action inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold transition hover:opacity-90"
+                    className="file-chooser-button"
                   >
                     <ImagePlus size={16} aria-hidden="true" />
                     {settings.bannerDataUrl ? "Choose a different photo" : "Upload banner photo"}

@@ -52,7 +52,9 @@ export interface TrainResult {
   nTest: number;
   r2Test: number;
   maeTest: number;
+  rmseTest: number;
   baselineMae: number;
+  baselineRmse: number;
   model: MlrModel;
 }
 
@@ -167,6 +169,7 @@ export function trainForecastModel(
   const totalSquaredDeviation = testTargets.reduce((sum, target) => sum + (target - testMean) ** 2, 0);
   const maeTest = testTargets.reduce((sum, target, index) => sum + Math.abs(target - predictions[index]), 0) / test.length;
   const baselineMae = testTargets.reduce((sum, target) => sum + Math.abs(target - trainingMean), 0) / test.length;
+  const baselineSquaredError = testTargets.reduce((sum, target) => sum + (target - trainingMean) ** 2, 0);
   const finalModel = fitModel(samples.map((sample) => sample.features), samples.map((sample) => sample.target));
 
   return {
@@ -174,7 +177,9 @@ export function trainForecastModel(
     nTest: test.length,
     r2Test: totalSquaredDeviation === 0 ? 0 : 1 - squaredError / totalSquaredDeviation,
     maeTest,
+    rmseTest: Math.sqrt(squaredError / test.length),
     baselineMae,
+    baselineRmse: Math.sqrt(baselineSquaredError / test.length),
     model: { features: [...features], ...finalModel },
   };
 }

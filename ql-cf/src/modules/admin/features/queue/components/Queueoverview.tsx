@@ -64,7 +64,7 @@ function staffCanPerformCategory(staffRole: string | null, category: string) {
   const roles = parseStaffRoles(staffRole);
   const lane = serviceLaneForCategory(category);
   if (lane === "hair") return roles.includes("hairstylist");
-  if (lane === "nails") return roles.includes("nail_technician") || roles.includes("pedicurist");
+  if (lane === "nails") return roles.includes("nail_technician");
   return roles.length === 1 && roles[0] === "receptionist";
 }
 
@@ -298,7 +298,7 @@ export function QueueOverview({
       if (reservedSeat) setSelectedServiceSeatId(reservedSeat.id);
       else if (!fixedSeatId && availableSeats.length === 1) setSelectedServiceSeatId(availableSeats[0].id);
       setStaffWithAssignedStation(new Set(allStations.flatMap((station) =>
-        station.isActive && station.homeStaffId ? [station.homeStaffId] : []
+        station.isActive && !station.isOutOfService && station.homeStaffId ? [station.homeStaffId] : []
       )));
     } catch (error) {
       notify("error", error instanceof Error ? error.message : "Failed to load stations.");
@@ -724,10 +724,11 @@ export function QueueOverview({
           {errorMessage}
         </p>
       )}
-      {crowdStatus?.crowded && (
+      {(crowdStatus?.crowded || crowdStatus?.arrivalSurge) && (
         <div role="alert" className="dashboard-error-message mt-3 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="font-semibold">Rush response: {crowdStatus.waiting} customers are waiting (alert threshold {crowdStatus.threshold}).</p>
+            {crowdStatus.arrivalSurge && <p className="font-semibold">Arrival surge: {crowdStatus.recentArrivals} visits joined in the last {crowdStatus.arrivalWindowMinutes} minutes.</p>}
+            {crowdStatus.crowded && <p className="font-semibold">Queue crowding: {crowdStatus.waiting} customers are waiting (alert threshold {crowdStatus.threshold}).</p>}
             <p className="mt-1 text-xs">Review pending services and request a workload rebalance from an available, qualified staff member. Queue order will not change automatically.</p>
           </div>
           <button type="button" onClick={reviewRushResponse} className="min-h-9 shrink-0 rounded-lg border border-clay/30 bg-white px-3 text-xs font-semibold text-clay hover:bg-clay-light">
@@ -1115,6 +1116,13 @@ export function QueueOverview({
                               </p>
                             );
                           }
+                          const eligibleStaff = staff.filter((member) =>
+                            staffCanPerformCategory(member.staffRole, assignmentItem?.category ?? "")
+                            && (!canOverlapWithHair || member.id !== activeHairService?.assignedStaffId)
+                            && (selectedStationId === "auto"
+                              || (selectedStation?.homeStaffId
+                                ? member.id === selectedStation.homeStaffId
+                                : !staffWithAssignedStation.has(member.id))));
                           return (
                             <select
                               value={selectedStaffId}
@@ -1124,16 +1132,8 @@ export function QueueOverview({
                               }}
                               className="dashboard-filter-control mt-2 w-full outline-none focus:border-sage"
                             >
-                              <option value="">Choose staff…</option>
-                              {staff.filter((member) =>
-                                staffCanPerformCategory(member.staffRole, assignmentItem?.category ?? "")
-                                && (!canOverlapWithHair || member.id !== activeHairService?.assignedStaffId)
-                                && (selectedStationId === "auto"
-                                  ? true
-                                  : selectedStation?.homeStaffId
-                                    ? member.id === selectedStation.homeStaffId
-                                    : !staffWithAssignedStation.has(member.id))
-                              ).map((member) => (
+                              <option value="">{eligibleStaff.length ? "Choose staff…" : "No eligible staff for this station"}</option>
+                              {eligibleStaff.map((member) => (
                                 <option key={member.id} value={member.id}>
                                   {member.fullName}{member.accountRole === "admin" ? " · Manager / Hairstylist" : ""}
                                 </option>

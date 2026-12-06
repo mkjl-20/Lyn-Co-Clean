@@ -20,7 +20,7 @@ export function buildCsvReport(title: string, rows: ReportRow[]): string {
     lines.push(values.join(","));
   }
 
-  return `${title}\n${lines.join("\n")}`;
+  return title ? `${title}\n${lines.join("\n")}` : lines.join("\n");
 }
 
 export function downloadCsvReport(fileName: string, title: string, rows: ReportRow[]): void {

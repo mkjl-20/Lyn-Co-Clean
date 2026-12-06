@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChartNoAxesCombined, ListOrdered, UsersRound } from "lucide-react";
+import { ArrowRight, CalendarDays, ChartNoAxesCombined, CircleCheck, Clock3, FileText, Scissors, UsersRound } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   fetchAnalyticsForecast,
@@ -8,6 +8,8 @@ import {
   type ForecastAccuracy,
   type HybridForecast,
 } from "../../analytics/services/forecastService";
+import { subscribeToQueueChanges } from "../../queue/services/queueAdminService";
+import "@/shared/components/operationsDashboard.css";
 
 function getManilaToday() {
   return new Intl.DateTimeFormat("en-CA", {
@@ -24,41 +26,47 @@ export function AdminDashboardPage() {
   const [forecastAccuracy, setForecastAccuracy] = useState<ForecastAccuracy | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  async function loadDashboard() {
-    try {
-      const data = await fetchAnalyticsForecast("day", getManilaToday());
-      setSnapshot(data.snapshot);
-      setForecast(data.forecast);
-      setForecastAccuracy(data.forecastAccuracy);
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to load dashboard.");
-    } finally {
-      setIsLoading(false);
-    }
-  }
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void fetchAnalyticsForecast("day", getManilaToday())
-      .then((data) => {
-        if (active) {
-          setSnapshot(data.snapshot);
-          setForecast(data.forecast);
-          setForecastAccuracy(data.forecastAccuracy);
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) setErrorMessage(error instanceof Error ? error.message : "Unable to load dashboard.");
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
+    let loading = false;
+    let refreshQueued = false;
 
+    async function refresh() {
+      if (loading) {
+        refreshQueued = true;
+        return;
+      }
+      loading = true;
+      try {
+        const data = await fetchAnalyticsForecast("day", getManilaToday());
+        if (!active) return;
+        setSnapshot(data.snapshot);
+        setForecast(data.forecast);
+        setForecastAccuracy(data.forecastAccuracy);
+        setErrorMessage(null);
+      } catch (error) {
+        if (active) setErrorMessage(error instanceof Error ? error.message : "Unable to load dashboard.");
+      } finally {
+        loading = false;
+        if (active) setIsLoading(false);
+        if (active && refreshQueued) {
+          refreshQueued = false;
+          void refresh();
+        }
+      }
+    }
+
+    void refresh();
+    const unsubscribe = subscribeToQueueChanges(() => void refresh());
+    const timer = window.setInterval(() => void refresh(), 30_000);
     return () => {
       active = false;
+      unsubscribe();
+      window.clearInterval(timer);
     };
-  }, []);
+  }, [retryCount]);
 
   const observedNoShowRate = forecastAccuracy?.observedOutcomes.noShowRate ?? null;
   const noShowRiskElevated = observedNoShowRate !== null && observedNoShowRate > 20;
@@ -66,7 +74,13 @@ export function AdminDashboardPage() {
     (peak, hour) => hour.hybrid > peak.hybrid ? hour : peak,
     forecast.hourly[0] ?? { hour: 0, hybrid: 0, movingAverage: 0 },
   );
-  const stats: {
+  const queueStats = [
+    { label: "Waiting", value: snapshot?.waiting, Icon: Clock3 },
+    { label: "In service", value: snapshot?.inService, Icon: Scissors },
+    { label: "Completed today", value: snapshot?.completedToday, Icon: CircleCheck },
+    { label: "Active staff", value: snapshot?.activeStaff, Icon: UsersRound },
+  ];
+  const forecastStats: {
     label: string;
     value: number | string | undefined;
     suffix?: string;
@@ -75,16 +89,12 @@ export function AdminDashboardPage() {
     isRisk?: boolean;
     badgeTone?: "risk" | "success" | "neutral";
   }[] = [
-    { label: "Waiting", value: snapshot?.waiting },
-    { label: "In service", value: snapshot?.inService },
-    { label: "Completed today", value: snapshot?.completedToday },
-    { label: "Active staff", value: snapshot?.activeStaff },
     {
       label: "Estimated wait",
       value: forecast?.ewtMinutes,
       suffix: " min",
       detail: forecast
-        ? `${forecast.waitingCount} waiting · ${forecast.remainingMinutes} min queue workload · ${forecast.method} (${forecast.source})`
+        ? `${forecast.remainingMinutes} min of queue workload`
         : undefined,
     },
     {
@@ -94,11 +104,11 @@ export function AdminDashboardPage() {
       detail: peakDemand ? `Forecast peak at ${String(peakDemand.hour).padStart(2, "0")}:00` : undefined,
     },
     {
-      label: "No-show risk",
+      label: "Observed no-show rate",
       value: observedNoShowRate === null ? "—" : `${observedNoShowRate}%`,
       detail: observedNoShowRate === null
-        ? "No linked outcomes for this period; individual prediction unavailable"
-        : "Based on historical outcomes; individual prediction unavailable",
+        ? "No linked outcomes for this period"
+        : "Based on recorded visits",
       badge: observedNoShowRate === null ? "Insufficient data" : noShowRiskElevated ? "Elevated" : "At/below 20%",
       isRisk: noShowRiskElevated,
       badgeTone: observedNoShowRate === null ? "neutral" : noShowRiskElevated ? "risk" : "success",
@@ -106,77 +116,91 @@ export function AdminDashboardPage() {
   ];
 
   return (
-    <main className="admin-dashboard-page min-h-full text-[var(--dashboard-text)]" aria-busy={isLoading}>
-      <div className="flex min-h-full w-full flex-col justify-start gap-2 px-3 pb-10 pt-10 sm:gap-3 sm:px-4 sm:pb-10 sm:pt-12 lg:px-5 lg:pt-12">
-        <header className="admin-page-heading mb-2 flex flex-wrap items-end justify-between gap-1">
+    <main className="operations-dashboard" aria-busy={isLoading}>
+      <div className="operations-dashboard__content">
+        <header className="operations-dashboard__header">
           <div>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Admin Dashboard</h1>
+            <h1>Admin Dashboard</h1>
+            <p className="operations-dashboard__date">
+              <CalendarDays size={16} aria-hidden="true" />
+              {new Intl.DateTimeFormat(undefined, { timeZone: "Asia/Manila", weekday: "long", month: "long", day: "numeric" }).format(new Date())}
+            </p>
           </div>
-          <p className="text-xs text-[var(--dashboard-muted)]">
-            {new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date())}
-          </p>
+          <Link to="/lyn-co/admin/queue" className="operations-dashboard__primary">
+            Manage queue <ArrowRight size={17} aria-hidden="true" />
+          </Link>
         </header>
 
         {errorMessage && (
           <div role="alert" className="admin-dashboard-error flex flex-wrap items-center justify-between gap-1 rounded-2xl border border-[color-mix(in_srgb,var(--app-danger)_30%,transparent)] bg-[var(--app-danger-soft)] px-4 py-3 text-sm text-[var(--app-danger)]">
             <span>{errorMessage}</span>
-            <button type="button" onClick={() => { setErrorMessage(null); setIsLoading(true); void loadDashboard(); }} className="ui-button-secondary min-h-11 rounded-lg px-3 font-semibold">Retry</button>
+            <button type="button" onClick={() => { setErrorMessage(null); setIsLoading(snapshot === null); setRetryCount((count) => count + 1); }} className="ui-button-secondary min-h-11 rounded-lg px-3 font-semibold">Retry</button>
           </div>
         )}
 
-        <section className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-7" aria-label="Today's queue summary">
-          {stats.map(({ label, value, suffix, detail, badge, isRisk, badgeTone }) => (
-            <article key={label} className="admin-dashboard-tile min-h-24 p-3 sm:min-h-28 sm:p-4">
-              <p className="text-xs text-[var(--dashboard-muted)]">{label}</p>
-              <p className={`mt-2 font-semibold tracking-tight tabular-nums ${typeof value === "string" ? "text-xl sm:text-2xl" : "text-3xl"}`} aria-live="polite">
-                {isLoading ? <span className="dashboard-skeleton-line h-8 w-16 bg-[var(--dashboard-raised)]" /> : typeof value === "number" ? `${value}${suffix ?? ""}` : value ?? "—"}
-              </p>
-              {badge && !isLoading && (
-                <span className={`mt-2 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                  badgeTone === "risk" || isRisk
-                    ? "border-[color-mix(in_srgb,var(--app-danger)_35%,transparent)] bg-[var(--app-danger-soft)] text-[var(--app-danger)]"
-                    : badgeTone === "neutral"
-                      ? "border-[var(--app-border)] bg-[var(--app-surface-soft)] text-[var(--app-ink-muted)]"
-                      : "border-[color-mix(in_srgb,var(--app-success)_35%,transparent)] bg-[var(--app-success-soft)] text-[var(--app-success)]"
-                }`}>
-                  {badge}
-                </span>
-              )}
-              {detail && !isLoading && <p className="mt-2 text-[10px] leading-4 text-[var(--dashboard-muted)]">{detail}</p>}
-              <div className="mt-2 h-px bg-[var(--dashboard-border)]" />
-            </article>
-          ))}
+        <section aria-labelledby="admin-queue-summary">
+          <h2 id="admin-queue-summary" className="operations-dashboard__section-title">Queue overview</h2>
+          <div className="operations-dashboard__metrics">
+            {queueStats.map(({ label, value, Icon }) => (
+              <article key={label} className="operations-dashboard__metric">
+                <span className="operations-dashboard__icon"><Icon size={19} aria-hidden="true" /></span>
+                <p>{label}</p>
+                <strong>{isLoading ? <span className="operations-dashboard__placeholder operations-dashboard__value-placeholder" aria-hidden="true" /> : value ?? "—"}</strong>
+              </article>
+            ))}
+          </div>
         </section>
 
-        <nav aria-label="Admin tasks" className="grid shrink-0 auto-rows-fr grid-cols-2 gap-1 xl:grid-cols-4">
-          <DashboardLink
-            to="/lyn-co/admin/queue"
-            title="Queue"
-            icon={<ListOrdered size={18} aria-hidden="true" />}
-            primaryLabel="Waiting"
-            primaryValue={snapshot?.waiting}
-            secondaryLabel="In service"
-            secondaryValue={snapshot?.inService}
-            isLoading={isLoading}
-            className="col-span-2"
-          />
-          <DashboardLink
-            to="/lyn-co/admin/staff"
-            title="Staff"
-            icon={<UsersRound size={18} aria-hidden="true" />}
-            primaryLabel="Active staff"
-            primaryValue={snapshot?.activeStaff}
-            isLoading={isLoading}
-          />
-          <DashboardLink
-            to="/lyn-co/admin/analytics"
-            title="Analytics"
-            icon={<ChartNoAxesCombined size={18} aria-hidden="true" />}
-            primaryLabel="Completed today"
-            primaryValue={snapshot?.completedToday}
-            isLoading={isLoading}
-          />
-        </nav>
+        <div className="operations-dashboard__columns">
+          <section className="operations-dashboard__panel" aria-labelledby="admin-forecast">
+            <h2 id="admin-forecast" className="operations-dashboard__panel-title">Forecast and outcomes</h2>
+            <div className="operations-dashboard__forecast">
+              {forecastStats.map(({ label, value, suffix, detail, badge, isRisk, badgeTone }) => (
+                <article key={label} className="operations-dashboard__forecast-item">
+                  <p>{label}</p>
+                  <p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums" aria-live="polite">
+                    {isLoading ? <span className="operations-dashboard__placeholder operations-dashboard__value-placeholder" aria-hidden="true" /> : typeof value === "number" ? `${value}${suffix ?? ""}` : value ?? "—"}
+                  </p>
+                  {isLoading && <p className="mt-2 text-xs leading-5"><span className="operations-dashboard__placeholder [--placeholder-width:80%]" aria-hidden="true" /></p>}
+                  {badge && !isLoading && (
+                    <span className={`mt-2 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      badgeTone === "risk" || isRisk
+                        ? "border-[color-mix(in_srgb,var(--app-danger)_35%,transparent)] bg-[var(--app-danger-soft)] text-[var(--app-danger)]"
+                        : badgeTone === "neutral"
+                          ? "border-[var(--app-border)] bg-[var(--app-surface-soft)] text-[var(--app-ink-muted)]"
+                          : "border-[color-mix(in_srgb,var(--app-success)_35%,transparent)] bg-[var(--app-success-soft)] text-[var(--app-success)]"
+                    }`}>
+                      {badge}
+                    </span>
+                  )}
+                  {detail && !isLoading && <p className="mt-2 text-xs leading-5 text-[var(--app-ink-muted)]">{detail}</p>}
+                </article>
+              ))}
+            </div>
+          </section>
+
+          <nav aria-labelledby="admin-tasks" className="operations-dashboard__panel">
+            <h2 id="admin-tasks" className="operations-dashboard__panel-title">Manage operations</h2>
+            <DashboardLink
+              to="/lyn-co/admin/staff"
+              title="Staff management"
+              icon={<UsersRound size={18} aria-hidden="true" />}
+              detail="Manage staff and service roles"
+            />
+            <DashboardLink
+              to="/lyn-co/admin/analytics"
+              title="Forecast & EWT"
+              icon={<ChartNoAxesCombined size={18} aria-hidden="true" />}
+              detail="Explore demand and wait estimates"
+            />
+            <DashboardLink
+              to="/lyn-co/admin/module/reports"
+              title="Reports"
+              icon={<FileText size={18} aria-hidden="true" />}
+              detail="Review visits, services, and revenue"
+            />
+          </nav>
+        </div>
       </div>
     </main>
   );
@@ -186,54 +210,18 @@ function DashboardLink({
   to,
   title,
   icon,
-  primaryLabel,
-  primaryValue,
-  secondaryLabel,
-  secondaryValue,
-  isLoading,
-  className = "",
+  detail,
 }: {
   to: string;
   title: string;
   icon: ReactNode;
-  primaryLabel: string;
-  primaryValue: number | undefined;
-  secondaryLabel?: string;
-  secondaryValue?: number;
-  isLoading: boolean;
-  className?: string;
+  detail: string;
 }) {
   return (
-    <Link
-      to={to}
-      className={`admin-dashboard-tile group flex min-h-28 flex-col justify-between p-3 text-[var(--dashboard-text)] transition-colors hover:bg-[var(--dashboard-raised)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dashboard-text)] sm:min-h-40 sm:p-4 ${className}`}
-    >
-      <div className="flex items-start justify-between gap-1">
-        <div>
-          <h2 className="text-base font-semibold tracking-tight">{title}</h2>
-        </div>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--dashboard-border)] text-[var(--dashboard-text)]">
-          {icon}
-        </span>
-      </div>
-      <div className="mt-2 flex items-end justify-between gap-1 sm:mt-3">
-        <div>
-          <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--dashboard-muted)]">{primaryLabel}</p>
-          <div className="mt-1 flex items-end justify-between gap-1">
-            <p className="text-3xl font-semibold tracking-tight tabular-nums" aria-live="polite">
-              {isLoading ? <span className="dashboard-skeleton-line mt-2 h-8 w-16 bg-[var(--dashboard-raised)]" /> : primaryValue ?? "—"}
-            </p>
-            {secondaryLabel && (
-              <div className="text-right">
-                <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--dashboard-muted)]">{secondaryLabel}</p>
-                <p className="mt-0.5 text-xl font-semibold tracking-tight tabular-nums" aria-live="polite">
-                  {isLoading ? <span className="dashboard-skeleton-line mt-2 h-6 w-10 bg-[var(--dashboard-raised)]" /> : secondaryValue ?? "—"}
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+    <Link to={to} className="operations-dashboard__task">
+      <span className="operations-dashboard__icon">{icon}</span>
+      <span><strong>{title}</strong><small>{detail}</small></span>
+      <ArrowRight size={16} aria-hidden="true" />
     </Link>
   );
 }

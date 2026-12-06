@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { Session } from "@supabase/supabase-js";
-import { ArrowRight, Check, LoaderCircle, LogOut, Pencil, ShieldCheck, TicketCheck, UserRound, X } from "lucide-react";
+import { ArrowRight, Check, LoaderCircle, Pencil, ShieldCheck, TicketCheck, UserRound, X } from "lucide-react";
 import { supabaseClient } from "@/shared/lib/supabaseClient";
 import { ApiError, apiRequest } from "@/shared/lib/apiClient";
 import { BackButton } from "@/shared/components/BackButton";
@@ -11,7 +11,7 @@ import { useAuth } from "@/shared/context/useAuth";
 import { PhilippinePhoneInput } from "@/shared/components/PhilippinePhoneInput";
 import { useFeedback } from "@/shared/components/FeedbackContext";
 import { removeObsoleteProfileAvatars, uploadProfileAvatar } from "@/shared/lib/profileAvatar";
-import { LogoutConfirmationDialog } from "@/shared/components/LogoutConfirmationDialog";
+import { PortalAccountMenu } from "@/shared/components/PortalAccountMenu";
 import { SalonLogoImage } from "@/shared/components/SalonLogoImage";
 import { DEFAULT_SALON_MARK_SRC, useSalonBranding } from "@/shared/context/SalonBrandingContext";
 
@@ -161,7 +161,6 @@ export function CustomerAccountPage({
   const [customerAvatarPreview, setCustomerAvatarPreview] = useState("");
   const [removeCustomerAvatar, setRemoveCustomerAvatar] = useState(false);
   const [showCustomerPhotoActions, setShowCustomerPhotoActions] = useState(false);
-  const [showLogoutConfirmation, setShowLogoutConfirmation] = useState(false);
   const displayCustomerAvatarUrl = isEditingCustomerAccount ? customerAvatarPreview : customerAvatarUrl;
   const hasCustomerProfileChanges = customerProfileName.trim() !== customerName
     || normalizePhilippinePhone(customerProfilePhone)?.international
@@ -713,6 +712,10 @@ export function CustomerAccountPage({
         if (!data.user) throw new Error("The verification code was accepted, but no account session was returned.");
 
         if (mode === "verify-signup") {
+          if (data.user.user_metadata?.account_role !== "customer") {
+            await supabaseClient.auth.signOut();
+            throw new Error("This number is not linked to a customer account. Use the staff login page if this is a staff account.");
+          }
           setPassword("");
           setConfirmPassword("");
           setMode("set-signup-password");
@@ -754,9 +757,12 @@ export function CustomerAccountPage({
           return;
         }
         const { data: updatedUser, error } = await supabaseClient.auth.updateUser({ password });
-        if (error) throw error;
-        if (!updatedUser.user) throw new Error("Unable to set your password.");
-        await finishAccountSetup(updatedUser.user, true, "/customer-account");
+        if (error && error.code !== "same_password") throw error;
+        // A prior attempt can save the password before the account setup request fails.
+        const account = error ? await supabaseClient.auth.getUser() : { data: updatedUser, error: null };
+        if (account.error) throw account.error;
+        if (!account.data.user) throw new Error("Unable to set your password.");
+        await finishAccountSetup(account.data.user, true, "/customer-account");
       } else if (mode === "set-password") {
         if (!meetsCustomerPasswordRequirements(password)) {
           setErrorMessage("Use 8+ characters with a letter, number, and symbol.");
@@ -800,7 +806,7 @@ export function CustomerAccountPage({
           return;
         }
         const { error: passwordError } = await supabaseClient.auth.updateUser({ password });
-        if (passwordError) throw passwordError;
+        if (passwordError && passwordError.code !== "same_password") throw passwordError;
         await apiRequest("/api/customer/account", {
           method: "POST",
           body: JSON.stringify({
@@ -932,7 +938,6 @@ export function CustomerAccountPage({
   }
 
   return (
-    <>
     <main className={`customer-gradient-page flex justify-center text-ink ${
       customerUser && mode === "login"
         ? "account-profile-shell h-dvh min-h-0 items-start overflow-y-auto overscroll-contain px-2 py-2 sm:px-4 sm:py-3"
@@ -944,8 +949,15 @@ export function CustomerAccountPage({
           : "max-w-[380px] overflow-hidden rounded-none border-0 bg-[var(--portal-theme-surface)] shadow-none sm:rounded-[1.5rem] sm:border sm:border-[var(--portal-theme-border)] sm:shadow-[0_18px_50px_rgba(199,99,137,0.12)]"
       }`}>
         {customerUser && mode === "login" && !isEditingCustomerAccount && (
-        <header className="mb-3 sm:mb-4">
-          <h1 className="font-display text-xl font-semibold text-[var(--app-ink)]">Customer Dashboard</h1>
+        <header className="mb-2 flex justify-end">
+          <PortalAccountMenu
+            fullName={customerProfileName || customerName}
+            identifier={customerContactEmail || "Customer account"}
+            roleLabel="Customer"
+            isActive
+            compact
+            onSignOut={handleCustomerLogout}
+          />
         </header>
         )}
         {authLoading && !customerUser && (
@@ -980,7 +992,7 @@ export function CustomerAccountPage({
                     >
                       <X size={18} aria-hidden="true" />
                     </button>
-                    <span className="rounded-full bg-white/80 px-3 py-1 text-sm font-semibold text-ink">Edit account</span>
+                    <h1 id="customer-account-title" className="rounded-full bg-white/80 px-3 py-1 text-sm font-semibold text-ink">Edit account</h1>
                     <button
                       type="submit"
                       form="customer-account-edit-form"
@@ -1019,9 +1031,7 @@ export function CustomerAccountPage({
                 {!isEditingCustomerAccount && (
                   <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
                     <div className="min-w-0">
-                      <h2 id="customer-account-title" className="break-words font-display text-2xl font-semibold leading-tight sm:text-3xl">{customerProfileName || customerName}</h2>
-                      <p className="mt-1 break-all text-sm text-ink/55">{customerContactEmail || "Customer account"}</p>
-                      <span className="mt-3 inline-flex w-fit rounded-full bg-[var(--app-accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--app-accent)]">Customer</span>
+                      <h1 id="customer-account-title" className="break-words font-display text-2xl font-semibold leading-tight sm:text-3xl">{customerProfileName || customerName}</h1>
                       <button
                         type="button"
                         onClick={beginCustomerProfileEdit}
@@ -1095,24 +1105,18 @@ export function CustomerAccountPage({
                         <ArrowRight size={20} className="shrink-0" aria-hidden="true" />
                       </Link>
                     )}
-                    <h2 className="mt-5 border-t border-mist pt-4 font-display text-lg font-semibold">My details</h2>
-                    <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-                      <div className="min-w-0 rounded-xl border border-mist bg-[var(--app-canvas)] px-3 py-3">
-                        <dt className="text-[11px] text-ink/60">Name</dt>
-                        <dd className="mt-0.5 break-words font-medium">{customerProfileName || customerName}</dd>
-                      </div>
+                    <dl aria-label="Contact details" className="mt-5 grid gap-3 border-t border-mist pt-4 text-sm sm:grid-cols-2">
                       <div className="min-w-0 rounded-xl border border-mist bg-[var(--app-canvas)] px-3 py-3">
                         <dt className="text-[11px] text-ink/60">Email</dt>
                         <dd className="mt-0.5 break-all font-medium">{customerContactEmail || "Not provided"}</dd>
                       </div>
-                      <div className="min-w-0 rounded-xl border border-mist bg-[var(--app-canvas)] px-3 py-3 sm:col-span-2 lg:col-span-1">
+                      <div className="min-w-0 rounded-xl border border-mist bg-[var(--app-canvas)] px-3 py-3">
                         <dt className="text-[11px] text-ink/60">Mobile number</dt>
                         <dd className="mt-0.5 break-words font-medium">{customerProfilePhone || customerPhone}</dd>
                       </div>
                     </dl>
-                    <section aria-labelledby="customer-system-settings-title" className="mt-4 border-t border-mist pt-4">
-                      <h2 id="customer-system-settings-title" className="font-display text-lg font-semibold">System settings</h2>
-                      <div className="mt-2 flex items-center justify-between gap-3 rounded-lg border border-mist bg-[var(--app-canvas)] px-3 py-2.5">
+                    <section aria-label="Account settings" className="mt-4 border-t border-mist pt-4">
+                      <div className="flex items-center justify-between gap-3 rounded-lg border border-mist bg-[var(--app-canvas)] px-3 py-2.5">
                         <div className="min-w-0">
                           <p className="text-sm font-semibold">Promotional SMS</p>
                           <p className="mt-0.5 text-xs leading-relaxed text-ink/60">
@@ -1161,20 +1165,7 @@ export function CustomerAccountPage({
                     </section>
                   </>
                 )}
-                {!isEditingCustomerAccount && (
-                  <button
-                    type="button"
-                    onClick={() => setShowLogoutConfirmation(true)}
-                    className="portal-account-signout mt-3 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border bg-[var(--app-surface)] px-3 text-sm font-semibold transition"
-                  >
-                    <LogOut size={15} aria-hidden="true" />
-                    Log out
-                  </button>
-                )}
               </div>
-              {mode === "login" && (
-                <p className="mt-1 text-sm text-ink/55">Log in to your customer account</p>
-              )}
             </section>
             {showCustomerPhotoActions && (
               <ProfilePhotoActions
@@ -1657,13 +1648,6 @@ export function CustomerAccountPage({
         )}
       </section>
     </main>
-    {customerUser && showLogoutConfirmation && (
-      <LogoutConfirmationDialog
-        onCancel={() => setShowLogoutConfirmation(false)}
-        onConfirm={handleCustomerLogout}
-      />
-    )}
-    </>
   );
 }
 

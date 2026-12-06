@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Outlet } from "react-router-dom";
+import { NavLink, Outlet } from "react-router-dom";
 import { PanelLeft } from "lucide-react";
 import { AdminSidebar } from "./AdminSidebar";
 import { SalonLogoImage } from "@/shared/components/SalonLogoImage";
@@ -87,7 +87,7 @@ export function AdminLayout() {
         onMobileClose={() => setIsMobileOpen(false)}
       />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
-        <header className="admin-mobile-header z-30 flex h-14 shrink-0 items-center gap-3 border-b border-[var(--admin-border)] px-4 md:hidden">
+        <header className="admin-mobile-header z-30 flex h-14 shrink-0 items-center gap-3 border-b border-[var(--admin-border)] px-4 sm:px-6">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <button
               type="button"
@@ -102,6 +102,13 @@ export function AdminLayout() {
               alt="Lyn & Co Salon and Spa"
               className="h-8 w-32 object-contain object-left md:hidden"
             />
+            <NavLink
+              to="/lyn-co/admin"
+              end
+              className="hidden rounded-md text-sm font-semibold text-[var(--app-ink)] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--app-accent)] md:inline-flex"
+            >
+              Admin workspace
+            </NavLink>
           </div>
         </header>
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">

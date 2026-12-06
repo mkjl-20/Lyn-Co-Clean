@@ -42,6 +42,22 @@ import { useSalonHours } from "@/shared/hooks/useSalonHours";
 import { formatSalonTime, isAppointmentWithinSalonHours } from "@/shared/lib/salonHours";
 import { useFeedback } from "@/shared/components/FeedbackContext";
 
+function chairsForCall(seats: ServiceSeatOption[], station: AvailableStation, category: string) {
+  const sharedHairSeat = serviceLaneForCategory(category) === "nails"
+    ? seats.find((seat) => seat.sharedWithVisit
+      && (serviceLaneForCategory(seat.category) === "hair" || serviceLaneForCategory(seat.label) === "hair"))
+    : undefined;
+  const requiredSeatId = sharedHairSeat?.id ?? station.defaultCustomerServiceSeatId;
+  return seats.map((seat) => ({
+    ...seat,
+    isEligible: seat.isEligible && (!requiredSeatId || requiredSeatId === seat.id),
+  }));
+}
+
+function isSelectableChair(seat: ServiceSeatOption) {
+  return seat.isEligible && (seat.status === "free" || seat.sharedWithVisit);
+}
+
 export default function StaffQueuePage() {
   const { currentUser } = useAuth();
   const { notify } = useFeedback();
@@ -88,33 +104,43 @@ export default function StaffQueuePage() {
   const [manualPrivacyConsent, setManualPrivacyConsent] = useState(false);
   const [isSavingWalkIn, setIsSavingWalkIn] = useState(false);
   const staffId = currentUser?.id;
-  const isReceptionist = hasStaffRole(currentUser?.staffRole, "receptionist");
+  const staffRole = currentUser?.staffRole;
+  const isReceptionist = hasStaffRole(staffRole, "receptionist");
 
   const loadQueue = useCallback(async () => {
     if (!staffId) return;
 
     try {
-      const queueEntries = await fetchStaffQueue(staffId, isReceptionist);
+      const queueEntries = await fetchStaffQueue(staffId, isReceptionist, staffRole);
       setEntries(queueEntries);
       setErrorMessage(null);
       setIsLoading(false);
     } catch (error) {
-      notify("error", error instanceof Error ? error.message : "Failed to load queue.");
+      setErrorMessage(error instanceof Error ? error.message : "Failed to load queue.");
     } finally {
       setIsLoading(false);
     }
-  }, [staffId, isReceptionist, notify]);
+  }, [staffId, isReceptionist, staffRole, notify]);
 
   useEffect(() => {
     let active = true;
-    const refreshQueueExtras = async () => {
+    let crowdRequestInFlight = false;
+    const refreshCrowdStatus = () => {
+      if (crowdRequestInFlight) return;
+      crowdRequestInFlight = true;
       void fetchQueueCrowdStatus()
         .then((crowd) => {
           if (active) setCrowdStatus(crowd);
         })
         .catch((error: unknown) => {
           if (active) notify("error", error instanceof Error ? error.message : "Unable to load queue crowd status.");
+        })
+        .finally(() => {
+          crowdRequestInFlight = false;
         });
+    };
+    const refreshQueueExtras = () => {
+      refreshCrowdStatus();
       void fetchStaffAvailability()
         .then((availability) => {
           if (active) setStaffAvailability(availability);
@@ -131,9 +157,11 @@ export default function StaffQueuePage() {
         });
     };
     void refreshQueueExtras();
+    const unsubscribe = subscribeToQueueChanges(refreshCrowdStatus);
     const timer = window.setInterval(() => void refreshQueueExtras(), 60_000);
     return () => {
       active = false;
+      unsubscribe();
       window.clearInterval(timer);
     };
   }, [notify]);
@@ -231,6 +259,7 @@ export default function StaffQueuePage() {
     try {
       await addServiceToQueue(entryId, serviceId);
       setSelectedAddOnByEntry((current) => ({ ...current, [entryId]: "" }));
+      notify("success", "Service added to the visit.");
       await loadQueue();
     } catch (error) {
       notify("error", error instanceof Error ? error.message : "Unable to add service.");
@@ -320,7 +349,10 @@ export default function StaffQueuePage() {
 
     setErrorMessage(null);
     setCallingItemId(item.id);
+    setSelectedStationId("");
     setSelectedServiceSeatId("");
+    setAvailableStations([]);
+    setServiceSeatOptions([]);
     setStationsLoading(true);
     try {
       const [stations, serviceSeats] = await Promise.all([
@@ -328,36 +360,18 @@ export default function StaffQueuePage() {
         fetchServiceSeatOptions(item.category, item.id),
       ]);
       setAvailableStations(stations);
-      const station = stations.find((candidate) => candidate.id === item.stationId) ?? stations[0];
+      setServiceSeatOptions(serviceSeats);
+      const stationsWithChairs = stations.filter((candidate) =>
+        chairsForCall(serviceSeats, candidate, item.category).some(isSelectableChair));
+      const station = stationsWithChairs.find((candidate) => candidate.id === item.stationId)
+        ?? stationsWithChairs[0] ?? stations[0];
       if (!station) {
-        setCallingItemId(null);
-        setErrorMessage("No free station matches this service right now.");
         return;
       }
       setSelectedStationId(station.id);
-      const sharedHairSeat = serviceLaneForCategory(item.category) === "nails"
-        ? serviceSeats.find((seat) => seat.sharedWithVisit && serviceLaneForCategory(seat.category) === "hair")
-        : undefined;
-      const seatOptions = station.defaultCustomerServiceSeatId && !sharedHairSeat
-        ? serviceSeats.filter((seat) => seat.id === station.defaultCustomerServiceSeatId)
-        : serviceSeats;
-      setServiceSeatOptions(seatOptions);
-      const availableSeats = seatOptions.filter((seat) =>
-        seat.isEligible && (seat.status === "free" || seat.sharedWithVisit)
-      );
-      setAvailableServiceSeats(availableSeats);
+      const availableSeats = chairsForCall(serviceSeats, station, item.category).filter(isSelectableChair);
       const assignedSeat = availableSeats.find((seat) => seat.id === item.customerServiceSeatId);
-      const serviceSeat = sharedHairSeat ?? (station.defaultCustomerServiceSeatId
-        ? availableSeats.find((seat) => seat.id === station.defaultCustomerServiceSeatId)
-        : assignedSeat ?? (availableSeats.length === 1 ? availableSeats[0] : null));
-      if (!serviceSeat) {
-        setCallingItemId(null);
-        setErrorMessage(station.defaultCustomerServiceSeatId
-          ? "Your fixed service seat is occupied. The system will call the customer when it is free."
-          : "No free service chair matches this service right now.");
-      } else {
-        setSelectedServiceSeatId(serviceSeat?.id ?? "");
-      }
+      setSelectedServiceSeatId(assignedSeat?.id ?? (availableSeats.length === 1 ? availableSeats[0].id : ""));
     } catch (error) {
       setCallingItemId(null);
       setServiceSeatOptions([]);
@@ -440,9 +454,7 @@ export default function StaffQueuePage() {
         } else if (station?.defaultCustomerServiceSeatId) {
           setErrorMessage("The fixed service seat is no longer available. Restore it before starting this service.");
         } else if (availableSeats.length > 0) {
-          setCallingItemId(item.id);
-          setSelectedServiceSeatId(availableSeats.length === 1 ? availableSeats[0].id : "");
-          setErrorMessage("The called chair is no longer available. Choose another chair and call the customer again.");
+          await handleOpenCall(item);
         } else {
           setErrorMessage("The called chair is no longer available, and no free service chair matches this service.");
         }
@@ -514,6 +526,11 @@ export default function StaffQueuePage() {
   const assignedServices = entries.reduce((count, entry) =>
     count + entry.services.filter((item) => item.canStaffHandle && item.status === "pending").length, 0
   );
+  const callingItem = visibleServiceItems.find(({ item }) => item.id === callingItemId)?.item;
+  const callingStation = availableStations.find((station) => station.id === selectedStationId);
+  const callingSeats = callingItem && callingStation
+    ? chairsForCall(serviceSeatOptions, callingStation, callingItem.category)
+    : [];
   const notificationCount = rebalanceRequests.length;
 
   return (
@@ -694,6 +711,11 @@ export default function StaffQueuePage() {
             {errorMessage}
           </p>
         )}
+        {crowdStatus?.arrivalSurge && (
+          <p role="alert" className="dashboard-error-message mb-4 font-semibold">
+            Arrival surge: {crowdStatus.recentArrivals} visits joined in the last {crowdStatus.arrivalWindowMinutes} minutes.
+          </p>
+        )}
         {crowdStatus?.crowded && (
           <p role="alert" className="dashboard-error-message mb-4 font-semibold">
             Queue crowding alert: {crowdStatus.waiting} customers are waiting (threshold {crowdStatus.threshold}).
@@ -849,6 +871,17 @@ export default function StaffQueuePage() {
                             : "Call customer"}
                       </button>
                     )}
+                    {item.status === "pending" && item.canStaffHandle
+                      && item.customerStage === "called" && item.customerServiceSeatId && (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenCall(item)}
+                          disabled={startingItemId === item.id || callingItemId === item.id || staffAvailability === "on_break" || !canStartNow}
+                          className="ui-button-secondary disabled:opacity-50"
+                        >
+                          Change chair
+                        </button>
+                      )}
                     {item.status === "pending" && !canStartNow && serviceLaneForCategory(item.category) === "nails" && (
                       <p className="w-full text-xs text-ink/55">
                         {activeHairService?.assignedStaffId === currentUser?.id
@@ -912,7 +945,8 @@ export default function StaffQueuePage() {
                     >
                       <option value="">Add an available service…</option>
                       {addOnServices.map((service) => (
-                        <option key={service.id} value={service.id}>
+                        <option key={service.id} value={service.id} disabled={entry.services.some((queued) =>
+                          queued.serviceId === service.id && (queued.status === "pending" || queued.status === "in_service"))}>
                           {service.name} · ₱{Number(service.price).toFixed(2)}
                         </option>
                       ))}
@@ -1018,22 +1052,34 @@ export default function StaffQueuePage() {
             </div>
             {stationsLoading ? (
               <p className="mt-5 rounded-lg bg-sage-light/60 p-4 text-sm text-ink/65">Finding available service chairs…</p>
-            ) : serviceSeatOptions.length === 0 ? (
-              <p role="alert" className="dashboard-error-message mt-5">No service chairs are configured on the salon map.</p>
+            ) : availableStations.length === 0 ? (
+              <p role="alert" className="dashboard-error-message mt-5">No free station matches this service right now.</p>
             ) : (
               <div className="mt-5 space-y-2">
+                <label className="block text-xs font-semibold text-ink/65">
+                  Station
+                  <select value={selectedStationId} disabled={calling} onChange={(event) => {
+                    setSelectedStationId(event.target.value);
+                    setSelectedServiceSeatId("");
+                  }} className="dashboard-filter-control mt-1 w-full">
+                    {availableStations.map((station) => <option key={station.id} value={station.id}>{station.label}</option>)}
+                  </select>
+                </label>
                 <p className="text-xs font-semibold text-ink/65">Choose an available chair for the customer to proceed to</p>
                 <ServiceSeatMapPicker
-                  seats={serviceSeatOptions}
+                  seats={callingSeats}
                   selectedSeatId={selectedServiceSeatId}
                   onSelect={setSelectedServiceSeatId}
                   disabled={calling}
                 />
+                {!callingSeats.some(isSelectableChair) && (
+                  <p role="status" className="text-xs text-ink/65">No eligible chair is available for this station. Try another station if one is listed.</p>
+                )}
               </div>
             )}
             <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" disabled={calling} onClick={() => { setCallingItemId(null); setSelectedServiceSeatId(""); }} className="form-cancel-action rounded-lg px-4 text-sm font-semibold">Cancel</button>
-              <button type="button" onClick={() => void handleCall(callingItemId)} disabled={stationsLoading || calling || !selectedServiceSeatId} className="dashboard-primary-action rounded-lg px-4 text-sm font-semibold disabled:opacity-50">{calling ? "Calling..." : "Call customer"}</button>
+              <button type="button" onClick={() => void handleCall(callingItemId)} disabled={stationsLoading || calling || !callingSeats.some((seat) => seat.id === selectedServiceSeatId && isSelectableChair(seat))} className="dashboard-primary-action rounded-lg px-4 text-sm font-semibold disabled:opacity-50">{calling ? "Calling..." : callingItem?.customerStage === "called" ? "Update chair and call" : "Call customer"}</button>
             </div>
           </section>
         </div>

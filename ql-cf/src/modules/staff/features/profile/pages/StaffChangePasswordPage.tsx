@@ -18,6 +18,7 @@ export default function StaffChangePasswordPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const isInitialPasswordChange = currentUser?.mustChangePassword === true;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -60,13 +61,14 @@ export default function StaffChangePasswordPage() {
   return (
     <div className="pastel-pink-gradient-page flex h-full min-h-0 items-center justify-center overflow-y-auto p-4">
       <main className="w-full max-w-md rounded-2xl border border-mist bg-white p-6 shadow-sm sm:p-8">
-        <p className="text-xs font-semibold uppercase tracking-wide text-sage-deep">First log in</p>
-        <h1 className="mt-2 font-display text-2xl font-semibold text-ink">Change your password</h1>
-        <p className="mt-2 text-sm text-ink/60">{currentUser?.fullName}, set a private password before continuing to the staff portal.</p>
+        <h1 className="font-display text-2xl font-semibold text-ink">Change your password</h1>
+        {isInitialPasswordChange && (
+          <p className="mt-2 text-sm text-ink/60">Set a new password before continuing to your dashboard.</p>
+        )}
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           {error && <p role="alert" className="text-sm text-clay">{error}</p>}
           <div className="relative">
-            <input required type={showCurrentPassword ? "text" : "password"} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Temporary password" className="w-full rounded-lg border border-mist px-3 py-3 pr-12 text-sm outline-none focus:border-sage" />
+            <input required type={showCurrentPassword ? "text" : "password"} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" aria-label="Current password" placeholder="Current password" className="w-full rounded-lg border border-mist px-3 py-3 pr-12 text-sm outline-none focus:border-sage" />
             <PasswordVisibilityButton visible={showCurrentPassword} onToggle={() => setShowCurrentPassword((visible) => !visible)} />
           </div>
           <div className="relative">

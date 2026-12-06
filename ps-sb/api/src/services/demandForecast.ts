@@ -68,6 +68,28 @@ function round(value: number, digits = 2) {
   return Math.round(value * factor) / factor;
 }
 
+export function buildImportedDemandScenario(
+  rows: { arrived_at: string; duration_min: number }[],
+  activeStaff: number,
+) {
+  if (rows.length === 0) return null;
+  const lastArrival = new Date(rows[rows.length - 1].arrived_at);
+  const lastDate = getManilaParts(lastArrival).date;
+  const date = shiftDate(new Date(`${lastDate}T00:00:00Z`), 1);
+  const demand = trainDemandForecast(rows.map(({ arrived_at }) => ({ created_at: arrived_at })), date);
+  const averageServiceMinutes = rows.reduce((sum, row) => sum + row.duration_min, 0) / rows.length;
+  return {
+    date,
+    importedRecords: rows.length,
+    averageServiceMinutes: round(averageServiceMinutes),
+    model: demand.summary,
+    hourly: demand.hourly.map(({ hour, hybrid }) => {
+      const recommendedStaff = Math.ceil(hybrid * averageServiceMinutes / 60);
+      return { hour, forecastCustomers: hybrid, recommendedStaff, activeStaff, staffingGap: recommendedStaff - activeStaff };
+    }),
+  };
+}
+
 export function trainDemandForecast(
   rows: { created_at: string }[],
   targetDate: string,

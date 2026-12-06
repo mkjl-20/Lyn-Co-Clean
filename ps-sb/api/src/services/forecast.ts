@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { serviceLane } from "./queueRules.js";
 import { loadUnavailableStaffIds } from "./staffAvailability.js";
 import { trainDemandForecast, type DemandTrainingSummary } from "./demandForecast.js";
-import { isMlrModel, predictForecastWait, type MlrModel } from "./forecastTraining.js";
+import { isMlrModel, OPERATIONAL_MLR_FEATURES, predictForecastWait, type MlrModel } from "./forecastTraining.js";
 import {
   estimateWaitFromWorkload,
   resolveServiceDurationFallback,
@@ -48,10 +48,10 @@ function warnMlrFallback(message: string) {
   console.warn(message);
 }
 
-async function loadActiveMlrModel(): Promise<{ model: MlrModel } | null> {
+async function loadActiveMlrModel(): Promise<{ id: string; model: MlrModel } | null> {
   const { data, error } = await getSupabaseAdmin()
     .from("mlr_models")
-    .select("model, mae_test, baseline_mae")
+    .select("id, model, mae_test, baseline_mae")
     .eq("active", true)
     .maybeSingle();
   if (error) {
@@ -62,7 +62,7 @@ async function loadActiveMlrModel(): Promise<{ model: MlrModel } | null> {
     throw new Error(`Unable to load the active MLR wait-time model: ${error.message}`);
   }
   if (!data) return null;
-  if (!isMlrModel(data.model)) {
+  if (!isMlrModel(data.model) || !data.model.features.every((feature) => OPERATIONAL_MLR_FEATURES.some((supported) => supported === feature))) {
     warnMlrFallback("The active MLR wait-time model has an invalid feature schema; using the existing wait estimate.");
     return null;
   }
@@ -73,7 +73,7 @@ async function loadActiveMlrModel(): Promise<{ model: MlrModel } | null> {
     return null;
   }
   lastMlrWarning = null;
-  return { model: data.model };
+  return { id: data.id, model: data.model };
 }
 
 export function movingAverage(values: number[], window: number) {
@@ -223,6 +223,7 @@ type EntryWaitEstimate = {
   ewtMinutes: number | null;
   source: "application_fallback" | "mlr_model" | "unavailable";
   peopleAhead?: number;
+  reason?: "no_eligible_staff";
 };
 
 const entryWaitCache = new Map<string, { expiresAt: number; value: EntryWaitEstimate }>();
@@ -363,7 +364,7 @@ async function estimateEntryWaitUncached(entryId: string) {
     ).length;
     const activeStations = (stationsRes.data ?? []).filter((station) => serviceLane(station.category) === lane).length;
     if (eligibleStaff === 0) {
-      return { ewtMinutes: null, source: "unavailable" as const, peopleAhead: 0 };
+      return { ewtMinutes: null, source: "unavailable" as const, reason: "no_eligible_staff" as const };
     }
     const capacity = Math.max(1, Math.min(
       Math.max(eligibleStaff, 1),
@@ -550,7 +551,7 @@ export async function estimateQueueWaitQuote(
     ).length;
     const activeStations = (stationsRes.data ?? []).filter((station) => serviceLane(station.category) === lane).length;
     if (eligibleStaff === 0) {
-      return { ewtMinutes: null, source: "unavailable" as const };
+      return { ewtMinutes: null, source: "unavailable" as const, reason: "no_eligible_staff" as const };
     }
     const capacity = Math.max(1, Math.min(
       Math.max(eligibleStaff, 1),
@@ -600,6 +601,8 @@ export async function estimateQueueWaitQuote(
 
   return {
     ewtMinutes: ewtMinutesResult === null ? null : round(ewtMinutesResult, 1),
+    workloadWaitMinutes: round(ewtMinutes, 1),
+    modelId: mlrWait === null ? null : activeModel?.id ?? null,
     source: ewtMinutesResult === null
       ? "unavailable" as const
       : mlrWait === null ? "application_fallback" as const : "mlr_model" as const,

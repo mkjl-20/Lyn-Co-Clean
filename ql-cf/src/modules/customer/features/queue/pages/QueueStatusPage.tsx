@@ -9,6 +9,7 @@ import { QueueProgress } from "@/shared/components/QueueProgress";
 import { formatTicketNumber } from "@/shared/lib/ticketNumber";
 import { buildCustomerTrackingUrl } from "@/shared/lib/queueQr";
 import { cancelQueueEntry, fetchQueueStatus } from "../services/joinQueueService";
+import { CustomerSalonMap } from "../components/CustomerSalonMap";
 import { useFeedback } from "@/shared/components/FeedbackContext";
 
 interface QueueStatusData {
@@ -65,7 +66,7 @@ const STATUS_LABELS: Record<QueueStatusData["status"], string> = {
 function CancelledTicketStamp() {
   return (
     <span
-      aria-hidden="true"
+      role="status"
       className="pointer-events-none absolute inset-x-[-1.5rem] top-1/2 z-10 -translate-y-1/2 -rotate-12 border-y-2 border-dashed border-rose-700 bg-rose-100/90 py-2 text-center font-display text-xl font-bold tracking-[0.3em] text-rose-800 shadow-sm sm:text-2xl"
     >
       CANCELLED
@@ -103,12 +104,14 @@ export function QueueStatusPage() {
   const [peopleAhead, setPeopleAhead] = useState<number | null>(null);
   const [ewtMinutes, setEwtMinutes] = useState<number | null>(null);
   const [ewtUnavailable, setEwtUnavailable] = useState(false);
+  const [waitReason, setWaitReason] = useState<"no_eligible_staff" | undefined>();
   const [isLoading, setIsLoading] = useState(true);
   const [isCancelling, setIsCancelling] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [ticketQrCode, setTicketQrCode] = useState<{ url: string; dataUrl: string } | null>(null);
   const [ticketQrError, setTicketQrError] = useState<{ url: string; message: string } | null>(null);
   const statusRequestInFlight = useRef(false);
+  const loadedEntryId = useRef<string | null>(null);
   const cancelledEntryId = useRef<string | null>(null);
 
   const loadStatus = useCallback(async () => {
@@ -123,12 +126,14 @@ export function QueueStatusPage() {
     setErrorMessage(null);
 
     try {
-      const data = await fetchQueueStatus(entryId);
+      const data = await fetchQueueStatus(entryId, loadedEntryId.current !== entryId);
+      loadedEntryId.current = entryId;
       const queueEntry = data.entry as QueueStatusData;
       const locallyCancelled = cancelledEntryId.current === entryId;
       setEntry(locallyCancelled ? { ...queueEntry, status: "cancelled", position: null } : queueEntry);
       setPeopleAhead(locallyCancelled ? null : data.peopleAhead);
       const currentWait = data.wait.ewtMinutes;
+      setWaitReason(data.wait.reason);
       if (!locallyCancelled && typeof currentWait === "number" && Number.isFinite(currentWait) && currentWait >= 0) {
         setEwtMinutes(currentWait);
         setEwtUnavailable(false);
@@ -307,6 +312,7 @@ export function QueueStatusPage() {
     );
   }
 
+  const isCancelled = entry.status === "cancelled";
   const canCancel = entry.status === "waiting";
   const hasInServiceItem = entry.assigned_service_seats.some((service) => service.status === "in_service");
   const hasCalledItem = entry.assigned_service_seats.some((service) => service.customerStage === "called");
@@ -323,7 +329,7 @@ export function QueueStatusPage() {
       ? "Service in progress"
       : customerStage === "completed"
         ? "Completed service ticket"
-        : entry.status === "cancelled" || entry.status === "no_show"
+        : entry.status === "no_show"
           ? STATUS_LABELS[entry.status]
           : "Queue ticket";
   const ticketStatusLabel = customerStage === "called"
@@ -340,11 +346,17 @@ export function QueueStatusPage() {
     timeStyle: "short",
   });
 
-  const displayWait = ewtMinutes === null
-    ? ewtUnavailable ? "Unavailable" : "Updating…"
-    : peopleAhead === 0
-      ? "Next in line"
-      : `About ${ewtMinutes > 0 ? Math.ceil(ewtMinutes / 5) * 5 : 0} min`;
+  const displayWait = customerStage === "called" || customerStage === "in_service"
+    ? "0 min"
+    : customerStage !== "waiting"
+      ? "—"
+      : ewtMinutes === null
+        ? typeof entry.predicted_wait_min === "number" && Number.isFinite(entry.predicted_wait_min) && entry.predicted_wait_min >= 0
+          ? `About ${Math.ceil(entry.predicted_wait_min)} min at check-in`
+          : waitReason === "no_eligible_staff"
+            ? "Awaiting staff availability"
+            : ewtUnavailable ? "Not available yet" : "Updating…"
+        : `About ${Math.ceil(ewtMinutes)} min`;
   const position = entry.position === null
     ? peopleAhead === null ? "—" : String(peopleAhead + 1)
     : String(entry.position);
@@ -376,16 +388,16 @@ export function QueueStatusPage() {
                   {formatTicketNumber(entry.ticket_number)}
                 </p>
               </div>
-              <span className="inline-flex min-h-9 items-center gap-2 rounded-full border border-current/25 bg-current/10 px-4 text-sm font-semibold">
+              {!isCancelled && <span className="inline-flex min-h-9 items-center gap-2 rounded-full border border-current/25 bg-current/10 px-4 text-sm font-semibold">
                 <CheckCircle2 size={16} aria-hidden="true" />
                 {ticketStatusLabel}
-              </span>
+              </span>}
             </div>
             {entry.status === "cancelled" && <CancelledTicketStamp />}
           </div>
 
           <div className="p-5 sm:p-8">
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            {!isCancelled && <div className="grid grid-cols-3 gap-2 sm:gap-3">
               <article className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-center sm:p-4">
                 <Users size={20} className="mx-auto text-[var(--app-accent)]" aria-hidden="true" />
                 <p className="mt-2 text-xs text-[var(--app-ink-muted)]">Position</p>
@@ -401,7 +413,7 @@ export function QueueStatusPage() {
                 <p className="mt-2 text-xs text-[var(--app-ink-muted)]">Queue status</p>
                 <p className="mt-1 text-sm font-semibold text-[var(--app-ink)]">{STATUS_LABELS[entry.status]}</p>
               </article>
-            </div>
+            </div>}
 
             <section className="mt-5 rounded-2xl border border-[var(--app-border)] p-4 sm:p-5" aria-labelledby="visit-details-title">
               <h2 id="visit-details-title" className="font-display text-xl font-semibold">Visit details</h2>
@@ -450,7 +462,7 @@ export function QueueStatusPage() {
               )}
             </section>
 
-            <div className="mt-5 rounded-2xl bg-[var(--app-accent-soft)] p-4 text-center" aria-live="polite" aria-atomic="true">
+            {!isCancelled && <div className="mt-5 rounded-2xl bg-[var(--app-accent-soft)] p-4 text-center" aria-live="polite" aria-atomic="true">
               <p className="text-sm font-semibold text-[var(--app-ink)]">
                 {entry.status === "waiting" && peopleAhead !== null
                   ? peopleAhead === 0 ? "You're next" : `${peopleAhead} ${peopleAhead === 1 ? "customer" : "customers"} ahead`
@@ -465,11 +477,10 @@ export function QueueStatusPage() {
                   </p>
                 ))}
               {entry.status === "completed" && <p className="mt-1 text-xs text-[var(--app-ink-muted)]">Service completed.</p>}
-              {entry.status === "cancelled" && <p className="mt-1 text-xs text-[var(--app-ink-muted)]">Queue cancelled.</p>}
               {entry.status === "no_show" && <p className="mt-1 text-xs text-[var(--app-ink-muted)]">Marked no-show.</p>}
-            </div>
+            </div>}
 
-            <QueueProgress
+            {!isCancelled && <QueueProgress
               status={entry.status}
               customerStage={customerStage}
               services={services.map((service) => ({
@@ -478,7 +489,7 @@ export function QueueStatusPage() {
                 status: service.status,
                 customerStage: service.customerStage,
               }))}
-            />
+            />}
 
             <div className="mt-5 grid gap-3 sm:grid-cols-2">
               {entry.status !== "cancelled" && (
@@ -516,11 +527,11 @@ export function QueueStatusPage() {
             <h1 id="queue-ticket-title" className="mt-2 font-display text-2xl font-semibold">Queue ticket</h1>
             <p className="mt-4 text-xs font-medium uppercase tracking-wide text-[var(--app-ink-muted)]">Ticket number</p>
             <p className="mt-1 font-display text-5xl font-semibold">{formatTicketNumber(entry.ticket_number)}</p>
-            <p className="mt-2 inline-flex min-h-8 items-center rounded-full bg-[var(--app-accent-soft)] px-4 text-sm font-semibold">{ticketStatusLabel}</p>
+            {!isCancelled && <p className="mt-2 inline-flex min-h-8 items-center rounded-full bg-[var(--app-accent-soft)] px-4 text-sm font-semibold">{ticketStatusLabel}</p>}
             {entry.status === "cancelled" && <CancelledTicketStamp />}
           </div>
 
-          <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl border border-[var(--app-border)] p-3 text-center sm:gap-3 sm:p-4">
+          {!isCancelled && <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl border border-[var(--app-border)] p-3 text-center sm:gap-3 sm:p-4">
             <div>
               <p className="text-xs text-[var(--app-ink-muted)]">Position</p>
               <p className="mt-1 font-semibold">{position}</p>
@@ -533,7 +544,7 @@ export function QueueStatusPage() {
               <p className="text-xs text-[var(--app-ink-muted)]">Queue status</p>
               <p className="mt-1 text-sm font-semibold">{STATUS_LABELS[entry.status]}</p>
             </div>
-          </div>
+          </div>}
 
           <div className="mx-auto mt-5 flex min-h-72 w-full max-w-80 items-center justify-center rounded-3xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
             {ticketQrCode?.url === ticketQrTarget.url ? (
@@ -583,6 +594,7 @@ export function QueueStatusPage() {
           </div>
         </section>}
       </main>
+      {(customerStage === "waiting" || customerStage === "called") && <CustomerSalonMap />}
     </div>
   );
 }

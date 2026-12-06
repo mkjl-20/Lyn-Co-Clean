@@ -6,7 +6,7 @@ const API_BASE = import.meta.env.VITE_API_URL ?? "";
 export class ApiError extends Error {
   status: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, readonly code?: string) {
     super(message);
     this.status = status;
   }
@@ -110,10 +110,12 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   const payload = parseJsonPayload<T>(await response.text().catch(() => "")) as {
     success?: boolean;
     message?: string;
+    code?: unknown;
   } & T;
 
   if (!response.ok || payload.success === false) {
-    throw new ApiError(apiFailureMessage(path, response, payload), response.status);
+    const code = typeof payload.code === "string" ? payload.code : undefined;
+    throw new ApiError(apiFailureMessage(path, response, payload), response.status, code);
   }
 
   return payload;

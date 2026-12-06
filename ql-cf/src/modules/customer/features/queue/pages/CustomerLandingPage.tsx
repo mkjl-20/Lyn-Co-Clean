@@ -46,7 +46,7 @@ function formatCurrency(value: number) {
 
 export function CustomerLandingPage() {
   const { logoDataUrl, bannerDataUrl } = useSalonBranding();
-  const { user, logout } = useAuth();
+  const { user, loading: authLoading, logout } = useAuth();
   const navigate = useNavigate();
   const customerUser = user?.user_metadata?.account_role === "customer" ? user : null;
   const [services, setServices] = useState<CatalogService[]>([]);
@@ -249,7 +249,6 @@ export function CustomerLandingPage() {
             />
           </Link>
           <nav aria-label="Main navigation" className="flex shrink-0 items-center gap-1">
-            <a href="#services" className="hidden min-h-10 items-center rounded-lg px-3 text-sm font-medium text-[var(--app-ink-muted)] hover:bg-[var(--app-surface-soft)] sm:inline-flex">Services</a>
             {customerUser ? (
               <PortalAccountMenu
                 fullName={String(customerUser.user_metadata.full_name ?? customerUser.email?.split("@")[0] ?? "Customer")}
@@ -259,7 +258,7 @@ export function CustomerLandingPage() {
                 accountHref="/customer-account"
                 onSignOut={handleSignOut}
               />
-            ) : (
+            ) : !authLoading && (
               <Link
                 to="/customer-account"
                 aria-label="Customer registration or log in"
@@ -377,12 +376,14 @@ export function CustomerLandingPage() {
                     >
                       Join the queue
                     </Link>
-                    <Link
-                      to="/customer-signup"
-                      className="inline-flex min-h-12 items-center rounded-full border border-[var(--app-border)] bg-[var(--app-surface)] px-6 text-sm font-semibold text-[var(--app-ink)] transition hover:bg-[var(--app-surface-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)]"
-                    >
-                      Create an account
-                    </Link>
+                    {!authLoading && !customerUser && (
+                      <Link
+                        to="/customer-signup"
+                        className="inline-flex min-h-12 items-center rounded-full border border-[var(--app-border)] bg-[var(--app-surface)] px-6 text-sm font-semibold text-[var(--app-ink)] transition hover:bg-[var(--app-surface-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)]"
+                      >
+                        Create an account
+                      </Link>
+                    )}
                   </div>
                 </>
               )}
@@ -561,7 +562,6 @@ export function CustomerLandingPage() {
             </div>
           </div>
           <nav aria-label="Footer navigation" className="flex flex-wrap gap-2 sm:justify-end">
-            <a href="#services" className="inline-flex min-h-11 items-center rounded-full border border-[var(--app-border)] px-4 text-sm font-medium hover:bg-[var(--app-surface-soft)]">Services</a>
             <a href="https://www.facebook.com/p/Lyn-Co-Salon-And-Spa-V-Mapa-Branch-100064214076512/" target="_blank" rel="noopener noreferrer" aria-label="Visit Lyn & Co Salon and Spa on Facebook" title="Facebook" className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--app-border)] text-lg font-bold text-[var(--app-ink)] hover:bg-[var(--app-surface-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)]">
               <span aria-hidden="true">f</span>
             </a>

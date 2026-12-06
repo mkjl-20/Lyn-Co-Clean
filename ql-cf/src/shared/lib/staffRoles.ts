@@ -1,14 +1,13 @@
-export type StaffJobRole = "hairstylist" | "nail_technician" | "pedicurist" | "receptionist";
+export type StaffJobRole = "hairstylist" | "nail_technician" | "receptionist";
 
 const STAFF_ROLE_LABELS: Record<StaffJobRole, string> = {
   hairstylist: "Hairstylist",
   nail_technician: "Nail Technician",
-  pedicurist: "Pedicurist",
   receptionist: "Receptionist",
 };
 
 function normalizeRole(role: string): StaffJobRole | null {
-  if (role === "manicurist") return "nail_technician";
+  if (role === "manicurist" || role === "pedicurist") return "nail_technician";
   return role in STAFF_ROLE_LABELS ? role as StaffJobRole : null;
 }
 

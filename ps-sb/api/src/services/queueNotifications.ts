@@ -21,6 +21,7 @@ async function writeSmsDeliveryAudit(
   message: QueuedMilestone,
   status: "success" | "failed",
   attempts: number,
+  gatewayAcceptedAt?: string,
 ) {
   try {
     await writeAuditLog({
@@ -39,6 +40,7 @@ async function writeSmsDeliveryAudit(
         milestone: message.milestone,
         outboxMessageId: message.id,
         attempts,
+        gatewayAcceptedAt,
       },
     });
   } catch (error) {
@@ -121,6 +123,7 @@ async function deliverPendingMessages(priorityIds?: string[]) {
   if (error) throw new Error(`Unable to load queued SMS messages: ${error.message}`);
 
   for (const message of (data ?? []) as QueuedMilestone[]) {
+    if (!priorityIds?.length && requestedPriorityMessageIds.size > 0) break;
     if (inFlightMessageIds.has(message.id)) continue;
     inFlightMessageIds.add(message.id);
     const attempts = message.attempts + 1;
@@ -133,15 +136,16 @@ async function deliverPendingMessages(priorityIds?: string[]) {
       });
       if (!result.sent) continue;
 
+      const gatewayAcceptedAt = new Date().toISOString();
       const { data: updatedMessage, error: updateError } = await supabase
         .from("queue_sms_outbox")
-        .update({ status: "sent", attempts, sent_at: new Date().toISOString(), last_error: null })
+        .update({ status: "sent", attempts, sent_at: gatewayAcceptedAt, last_error: null })
         .eq("id", message.id)
         .eq("status", "pending")
         .select("id")
         .maybeSingle();
       if (updateError) throw new Error(`Unable to mark SMS as sent: ${updateError.message}`);
-      if (updatedMessage) await writeSmsDeliveryAudit(message, "success", attempts);
+      if (updatedMessage) await writeSmsDeliveryAudit(message, "success", attempts, gatewayAcceptedAt);
     } catch (error) {
       const detail = error instanceof Error ? error.message : "SMS delivery failed.";
       const { data: updatedMessage, error: updateError } = await supabase
@@ -225,8 +229,9 @@ async function autoCallEligibleCustomers() {
       .order("label"),
     supabase
       .from("queue_entry_services")
-      .select("queue_entry_id, status, service_stage, customer_service_seat_id, customer_seat_reserved_until")
+      .select("queue_entry_id, status, service_stage, customer_service_seat_id, customer_seat_reserved_until, queue_entries!inner(status)")
       .in("status", ["pending", "in_service"])
+      .in("queue_entries.status", ["waiting", "in_service"])
       .not("customer_service_seat_id", "is", null),
   ]);
   if (serviceItemsResult.error) throw new Error(`Unable to load EWT-ready services: ${serviceItemsResult.error.message}`);
@@ -239,7 +244,7 @@ async function autoCallEligibleCustomers() {
     items.push(item);
     itemsByEntry.set(item.queue_entry_id, items);
   }
-  const reservations = [...(reservationsResult.data ?? [])];
+  const reservations = (reservationsResult.data ?? []).map(({ queue_entries: _entry, ...reservation }) => reservation);
   const seats = seatsResult.data ?? [];
   const { data: stations, error: stationsError } = await supabase
     .from("stations")
@@ -360,20 +365,22 @@ export async function processQueueNotifications(priorityMessageId?: string) {
   if (processing) return;
   processing = true;
   try {
-    if (requestedPriorityMessageIds.size > 0) {
-      const priorityIds = [...requestedPriorityMessageIds];
-      await deliverPendingMessages(priorityIds);
-      priorityIds.forEach((id) => requestedPriorityMessageIds.delete(id));
-    }
+    const deliverPriorityMessages = async () => {
+      while (requestedPriorityMessageIds.size > 0) {
+        const priorityIds = [...requestedPriorityMessageIds];
+        await deliverPendingMessages(priorityIds);
+        priorityIds.forEach((id) => requestedPriorityMessageIds.delete(id));
+      }
+    };
+    await deliverPriorityMessages();
     await deliverPendingMessages();
+    await deliverPriorityMessages();
     await enqueueNearTurnMessages();
+    await deliverPriorityMessages();
     await autoCallEligibleCustomers();
+    await deliverPriorityMessages();
     await deliverPendingMessages();
-    while (requestedPriorityMessageIds.size > 0) {
-      const priorityIds = [...requestedPriorityMessageIds];
-      await deliverPendingMessages(priorityIds);
-      priorityIds.forEach((id) => requestedPriorityMessageIds.delete(id));
-    }
+    await deliverPriorityMessages();
   } finally {
     processing = false;
   }

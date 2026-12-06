@@ -1,5 +1,6 @@
 import { supabaseClient } from "../../../../../shared/lib/supabaseClient";
 import { apiRequest } from "../../../../../shared/lib/apiClient";
+import { hasStaffRole } from "@/shared/lib/staffRoles";
 
 export type QueueStatus = "waiting" | "in_service" | "completed" | "cancelled" | "no_show";
 export type PriorityType = "regular" | "senior" | "pwd" | "vip";
@@ -42,6 +43,9 @@ export interface QueueCrowdStatus {
   waiting: number;
   threshold: number;
   crowded: boolean;
+  recentArrivals?: number;
+  arrivalWindowMinutes?: number;
+  arrivalSurge?: boolean;
 }
 
 export type StaffAvailability = "available" | "on_break";
@@ -364,19 +368,31 @@ export async function fetchActiveQueue(): Promise<QueueEntryRow[]> {
 export async function fetchStaffQueue(
   staffId: string,
   isQueueManager = false,
+  staffRole?: string | null,
 ): Promise<QueueEntryRow[]> {
-  const [entries, { data: stations, error }] = await Promise.all([
+  const [entries, { data: stations, error }, { data: grants, error: grantsError }] = await Promise.all([
     fetchActiveQueue(),
     supabaseClient
       .from("stations")
-      .select("id, category")
-      .eq("home_staff_id", staffId)
-      .eq("is_active", true),
+      .select("id, category, home_staff_id")
+      .eq("is_active", true)
+      .eq("is_out_of_service", false),
+    supabaseClient.from("staff_station_coverage_grants")
+      .select("station_id")
+      .eq("staff_id", staffId)
+      .is("revoked_at", null)
+      .gt("expires_at", new Date().toISOString()),
   ]);
 
   if (error) throw new Error(error.message);
+  if (grantsError) throw new Error(grantsError.message);
 
-  const assignedStations = stations ?? [];
+  const grantedIds = new Set((grants ?? []).map((grant) => grant.station_id));
+  const assignedStations = (stations ?? []).filter((station) =>
+    station.home_staff_id === staffId || grantedIds.has(station.id));
+  const sharedStations = assignedStations.length === 0
+    ? (stations ?? []).filter((station) => station.home_staff_id === null)
+    : [];
   const staffEntries = entries.map((entry) => ({
     ...entry,
     services: entry.services.map((service) => ({
@@ -392,7 +408,13 @@ export async function fetchStaffQueue(
           || assignedStations.some((station) =>
             (!service.stationId || station.id === service.stationId)
             && categoriesMatch(service.category, station.category)
-          ),
+          )
+          || (!service.assignedStaffId && !entry.preferredStaffId && !entry.assignedStaffId
+            && (serviceLaneForCategory(service.category) === "hair" && hasStaffRole(staffRole, "hairstylist")
+              || serviceLaneForCategory(service.category) === "nails" && hasStaffRole(staffRole, "nail_technician"))
+            && sharedStations.some((station) =>
+              (!service.stationId || station.id === service.stationId)
+              && categoriesMatch(service.category, station.category))),
     })),
   }));
 
@@ -589,7 +611,7 @@ export interface ServiceSeatOption {
   id: string;
   label: string;
   category: string;
-  status: "free" | "busy" | "reserved";
+  status: "free" | "busy" | "reserved" | "unavailable";
   isEligible: boolean;
   sharedWithVisit?: boolean;
 }
@@ -685,7 +707,7 @@ export async function fetchServiceSeatOptions(
 
   const { data: seats, error: seatsError } = await supabaseClient
     .from("customer_service_seats")
-    .select("id, label, category")
+    .select("id, label, category, manual_status")
     .eq("is_active", true)
     .order("label");
   if (seatsError) throw new Error(seatsError.message);
@@ -693,9 +715,10 @@ export async function fetchServiceSeatOptions(
 
   const { data: reservations, error: reservationsError } = await supabaseClient
     .from("queue_entry_services")
-    .select("id, queue_entry_id, customer_service_seat_id, customer_seat_reserved_until, status, service_stage")
+    .select("id, queue_entry_id, customer_service_seat_id, customer_seat_reserved_until, status, service_stage, queue_entries!inner(status)")
     .in("customer_service_seat_id", seats.map((seat) => seat.id))
     .in("status", ["pending", "in_service"])
+    .in("queue_entries.status", ["waiting", "in_service"])
     .neq("id", serviceItemId);
   if (reservationsError) throw new Error(reservationsError.message);
 
@@ -723,11 +746,19 @@ export async function fetchServiceSeatOptions(
 
   return (seats ?? []).map((seat) => {
     const reservationStatus = reservedStatuses.get(seat.id);
+    const manuallyBlocked = seat.manual_status === "unavailable" || seat.manual_status === "reserved";
+    const categoryMatches = serviceSeatMatchesCategory(category, seat.category, seat.label);
+    const canShareHairSeat = serviceLaneForCategory(category) === "nails"
+      && (serviceLaneForCategory(seat.category) === "hair" || serviceLaneForCategory(seat.label) === "hair")
+      && sharedSeatIds.has(seat.id);
+    const sharedWithVisit = !manuallyBlocked && !reservationStatus
+      && sharedSeatIds.has(seat.id) && (categoryMatches || canShareHairSeat);
     return {
       id: seat.id,
       label: seat.label,
       category: seat.category,
-      status: reservationStatus === "in_service"
+      status: manuallyBlocked ? seat.manual_status === "reserved" ? "reserved" : "unavailable"
+        : reservationStatus === "in_service"
         ? "busy"
         : reservationStatus
           ? "reserved"
@@ -736,8 +767,8 @@ export async function fetchServiceSeatOptions(
             : sharedSeatIds.has(seat.id)
               ? "reserved"
               : "free",
-      isEligible: serviceSeatMatchesCategory(category, seat.category, seat.label) || sharedSeatIds.has(seat.id),
-      sharedWithVisit: sharedSeatIds.has(seat.id),
+      isEligible: categoryMatches || sharedWithVisit,
+      sharedWithVisit,
     };
   });
 }

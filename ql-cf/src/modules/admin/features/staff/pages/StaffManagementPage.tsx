@@ -15,7 +15,6 @@ type StaffRole = StaffJobRole;
 const STAFF_ROLE_OPTIONS: Array<{ value: StaffRole; label: string }> = [
   { value: "hairstylist", label: "Hairstylist" },
   { value: "nail_technician", label: "Nail Technician" },
-  { value: "pedicurist", label: "Pedicurist" },
   { value: "receptionist", label: "Receptionist" },
 ];
 
@@ -653,8 +652,6 @@ export default function StaffManagementPage() {
               </option>
 
               <option value="nail_technician">Nail Technician</option>
-
-              <option value="pedicurist">Pedicurist</option>
 
               <option value="receptionist">
                 Receptionist
@@ -1454,7 +1451,7 @@ function getRoleClasses(role: string | null): string {
   const roles = parseStaffRoles(role);
   if (roles.includes("receptionist")) return "bg-clay-light text-clay";
   if (roles.includes("hairstylist")) return "bg-sage-light text-sage-deep";
-  if (roles.some((item) => item === "nail_technician" || item === "pedicurist")) {
+  if (roles.includes("nail_technician")) {
     return "bg-info-soft text-info";
   }
   return "bg-gray-100 text-gray-500";

@@ -92,7 +92,7 @@ export function ProfilePhotoActions({
             <button
               type="button"
               onClick={() => inputRef.current?.click()}
-              className="inline-flex min-h-12 items-center justify-start gap-3 rounded-xl px-3 text-sm font-semibold text-ink/75 hover:bg-porcelain"
+              className="file-chooser-button"
             >
               <Camera size={16} aria-hidden="true" />
               Change photo
@@ -102,6 +102,7 @@ export function ProfilePhotoActions({
               type="file"
               accept="image/jpeg,image/png,image/webp"
               className="sr-only"
+              tabIndex={-1}
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = "";

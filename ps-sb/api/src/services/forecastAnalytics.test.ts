@@ -55,6 +55,23 @@ test("FR34: service duration accuracy excludes invalid observations", () => {
   assert.equal(summaries[0].meanAbsoluteErrorMinutes, 10);
 });
 
+test("wait RMSE and workload comparison use matched completed visits", () => {
+  const result = summarizeQueueWaitAccuracy([
+    { status: "completed", predictedWaitMinutes: 6, actualWaitMinutes: 10, workloadWaitMinutes: 3, modelId: "model-1" },
+    { status: "completed", predictedWaitMinutes: 10, actualWaitMinutes: 10, workloadWaitMinutes: 10, modelId: null },
+    { status: "completed", predictedWaitMinutes: 12, actualWaitMinutes: 10, workloadWaitMinutes: null, modelId: "legacy" },
+    { status: "cancelled", predictedWaitMinutes: 1, actualWaitMinutes: 20, workloadWaitMinutes: 1, modelId: "model-1" },
+  ]);
+  assert.equal(result.sampleCount, 3);
+  assert.equal(result.waitMeanAbsoluteErrorMinutes, 2);
+  assert.equal(result.waitRootMeanSquaredErrorMinutes, 2.58);
+  assert.deepEqual(result.workloadComparison, {
+    sampleCount: 1,
+    hybrid: { mae: 4, rmse: 4 },
+    workload: { mae: 7, rmse: 7 },
+  });
+});
+
 test("FR42: hourly demand buckets use the salon's Manila calendar day", () => {
   const points = aggregateHourlyDemand([
     { created_at: "2026-11-16T16:30:00.000Z" },

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { Download, Ellipsis, HardDriveDownload, ReceiptText, RotateCcw, Scissors, Sparkles, Upload } from "lucide-react";
+import { Download, Ellipsis, HardDriveDownload, MessageSquareText, ReceiptText, RotateCcw, Scissors, Sparkles, Upload } from "lucide-react";
 import { ApiError, apiDownload, apiRequest, apiRequestWithProgress } from "@/shared/lib/apiClient";
 import { StatusBadge } from "@/shared/components/StatusBadge";
 import { PaginationControls } from "@/shared/components/PaginationControls";
@@ -176,6 +176,90 @@ interface Transaction {
   status: string;
   created_at: string;
   adjustments: PosAdjustment[];
+}
+
+interface TransactionMessage {
+  id: string;
+  milestone: string;
+  status: "pending" | "sent" | "failed";
+  attempts: number;
+  created_at: string;
+  sent_at: string | null;
+}
+
+interface TransactionEvidence {
+  messages: TransactionMessage[];
+  messageLogsUnavailable?: boolean;
+  waitEvidence: {
+    predictedMinutes: number | null;
+    actualMinutes: number | null;
+    absoluteErrorMinutes: number | null;
+  } | null;
+}
+
+function TransactionEvidencePanel({ transactionId }: { transactionId: string }) {
+  const [evidence, setEvidence] = useState<TransactionEvidence | null>(null);
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void apiRequest<TransactionEvidence>(
+      `/api/admin/workspace/transactions/${encodeURIComponent(transactionId)}/messages`,
+      { signal: controller.signal },
+    ).then((result) => {
+      if (!controller.signal.aborted) setEvidence(result);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Unable to load transaction evidence.");
+    });
+    return () => controller.abort();
+  }, [transactionId, reload]);
+
+  return (
+    <div className="mt-2 rounded-lg border border-mist bg-porcelain px-3 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <p className="font-semibold">Ticket evidence</p>
+        <button type="button" disabled={!error && evidence === null} onClick={() => {
+          setEvidence(null);
+          setError("");
+          setReload((count) => count + 1);
+        }} className="min-h-8 rounded px-2 font-semibold underline disabled:opacity-50">Refresh</button>
+      </div>
+      {error ? <p role="alert">{error}</p> : evidence === null ? (
+        <p role="status">Loading transaction evidence…</p>
+      ) : (
+        <>
+          <dl className="grid grid-cols-1 gap-2 pb-2 sm:grid-cols-3">
+            {([
+              ["Saved EWT", evidence.waitEvidence?.predictedMinutes],
+              ["Recorded AWT", evidence.waitEvidence?.actualMinutes],
+              ["Absolute error", evidence.waitEvidence?.absoluteErrorMinutes],
+            ] as const).map(([label, minutes]) => (
+              <div key={label}>
+                <dt className="text-ink/65">{label}</dt>
+                <dd className="font-semibold tabular-nums">{typeof minutes === "number" && Number.isFinite(minutes) ? `${minutes.toFixed(2)} min` : "Unavailable"}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="border-t border-mist pt-2 font-semibold">Ticket SMS activity</p>
+          {evidence.messageLogsUnavailable ? <p>Message logs are currently unavailable.</p> : evidence.messages.length === 0 ? (
+            <p>No SMS was recorded for this ticket.</p>
+          ) : (
+            <ul className="divide-y divide-mist">
+              {evidence.messages.map((message) => (
+                <li key={message.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+                  <span className="capitalize">{message.milestone.replaceAll("_", " ")}</span>
+                  <span>{message.status === "sent" ? "Gateway accepted" : message.status === "failed" ? "Failed" : "Pending"} · {message.attempts} {message.attempts === 1 ? "attempt" : "attempts"}</span>
+                  {message.status === "sent" && <span>Phone receipt unverified</span>}
+                  <time dateTime={message.sent_at ?? message.created_at}>{new Date(message.sent_at ?? message.created_at).toLocaleString()}</time>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 interface PosAdjustment {
@@ -470,6 +554,7 @@ export function AdminBusinessModules({
   const [posPasswordAction, setPosPasswordAction] = useState<PosPasswordAction | null>(null);
   const [posAdminPassword, setPosAdminPassword] = useState("");
   const [openPosMenuId, setOpenPosMenuId] = useState<string | null>(null);
+  const [openTransactionMessages, setOpenTransactionMessages] = useState<string | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [isImportingSurvey, setIsImportingSurvey] = useState(false);
   const [auditSearch, setAuditSearch] = useState("");
@@ -477,6 +562,7 @@ export function AdminBusinessModules({
   const [auditTo, setAuditTo] = useState("");
   const [auditRole, setAuditRole] = useState("all");
   const [auditStatus, setAuditStatus] = useState("all");
+  const [auditScope, setAuditScope] = useState<"all" | "messages">("all");
   const [auditPage, setAuditPage] = useState(1);
   const [selectedTicket, setSelectedTicket] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
@@ -598,12 +684,12 @@ export function AdminBusinessModules({
     setIsImportingSurvey(true);
     try {
       const contents = await file.text();
-      const result = await apiRequest<{ surveySummary: { responses: number; pairedWaitResponses: number } }>(
+      const result = await apiRequest<{ surveySummary: { respondentGroup: string; responses: number } }>(
         "/api/admin/workspace/audit-logs/survey-summary",
         { method: "POST", body: JSON.stringify({ contents }) },
       );
       await loadModule(false);
-      notify("success", `Imported anonymous survey summary for ${result.surveySummary.responses} responses.`);
+      notify("success", `Imported ${result.surveySummary.respondentGroup} survey summary (${result.surveySummary.responses} responses).`);
     } catch (error) {
       notify("error", error instanceof Error ? error.message : "Unable to import the survey summary.");
     } finally {
@@ -640,11 +726,12 @@ export function AdminBusinessModules({
       ].join(" ").toLowerCase();
       return (!auditFrom || logDate >= auditFrom)
         && (!auditTo || logDate <= auditTo)
+        && (auditScope === "all" || log.action.startsWith("notification.sms_"))
         && (auditRole === "all" || log.actor_role === auditRole)
         && (auditStatus === "all" || (log.status ?? "success").toLowerCase() === auditStatus)
         && (!query || searchableText.includes(query));
     });
-  }, [auditFrom, auditLogs, auditRole, auditSearch, auditStatus, auditTo]);
+  }, [auditFrom, auditLogs, auditRole, auditScope, auditSearch, auditStatus, auditTo]);
   const paginatedAuditLogs = paginateItems(filteredAuditLogs, auditPage, 5);
   const paginatedBackupHistory = paginateItems(backupHistory, backupPage, 3);
 
@@ -1517,7 +1604,7 @@ export function AdminBusinessModules({
                         <div>
                           <label className="block text-xs font-semibold text-ink/65">Banner (optional)</label>
                           <p className="mt-1 text-[10px] text-ink/45">JPG, PNG, or WebP · cropped to 1200 × 400 px (3:1).</p>
-                          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void selectBannerImage(event, (imageDataUrl) => setPromotionForm((current) => ({ ...current, imageDataUrl })))} className="mt-2 block w-full text-xs text-ink/60 file:mr-3 file:min-h-9 file:rounded-lg file:border-0 file:bg-sage-light file:px-3 file:font-semibold file:text-sage-deep" />
+                          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void selectBannerImage(event, (imageDataUrl) => setPromotionForm((current) => ({ ...current, imageDataUrl })))} className="file-chooser-input mt-2 block w-full text-xs" />
                           {promotionForm.imageDataUrl && <div className="mt-2 max-w-sm"><img src={promotionForm.imageDataUrl} alt="Promotion banner preview" className="aspect-[3/1] w-full rounded-lg object-cover" /><button type="button" onClick={() => setPromotionForm((current) => ({ ...current, imageDataUrl: null }))} className="ui-action-danger mt-1 rounded px-1 text-xs">Remove banner</button></div>}
                         </div>
                         <div className="flex flex-wrap gap-2 pt-1">
@@ -1599,7 +1686,7 @@ export function AdminBusinessModules({
                   <div>
                     <label className="block text-xs font-medium text-ink/55">Banner image (optional)</label>
                     <p className="mt-1 text-[11px] text-ink/45">Upload JPG, PNG, or WebP. Images are center-cropped to 1200 × 400 px (3:1).</p>
-                    <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void selectBannerImage(event, (imageDataUrl) => setPackageForm((current) => ({ ...current, imageDataUrl })))} className="mt-2 block w-full text-xs text-ink/60 file:mr-3 file:min-h-9 file:rounded-lg file:border-0 file:bg-sage-light file:px-3 file:font-semibold file:text-sage-deep" />
+                    <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => void selectBannerImage(event, (imageDataUrl) => setPackageForm((current) => ({ ...current, imageDataUrl })))} className="file-chooser-input mt-2 block w-full text-xs" />
                     {packageForm.imageDataUrl && <div className="mt-2"><img src={packageForm.imageDataUrl} alt="Package banner preview" className="aspect-[3/1] w-full rounded-lg object-cover" /><button type="button" onClick={() => setPackageForm((current) => ({ ...current, imageDataUrl: null }))} className="ui-action-danger mt-1 rounded px-1 text-xs">Remove image</button></div>}
                   </div>
                   <div className="flex gap-2">
@@ -1757,6 +1844,15 @@ export function AdminBusinessModules({
                           )}
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        aria-expanded={openTransactionMessages === transaction.id}
+                        onClick={() => setOpenTransactionMessages((current) => current === transaction.id ? null : transaction.id)}
+                        className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg border border-mist px-2.5 text-xs font-semibold hover:bg-porcelain"
+                      >
+                        <MessageSquareText size={15} aria-hidden="true" /> Wait evidence &amp; message logs
+                      </button>
+                      {openTransactionMessages === transaction.id && <TransactionEvidencePanel key={transaction.id} transactionId={transaction.id} />}
                       {(transaction.adjustments ?? []).length > 0 && (
                         <div className="mt-2 border-t border-sage/20 pt-2">
                           {(transaction.adjustments ?? []).map((adjustment) => (
@@ -1864,12 +1960,12 @@ export function AdminBusinessModules({
             <div className="mx-4 mb-4 rounded-xl border border-mist bg-porcelain/50 p-4 sm:mx-6">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h4 className="text-sm font-semibold">Import anonymous survey summary</h4>
+                  <h4 className="text-sm font-semibold">Import post-test survey summary</h4>
                   <p className="mt-1 max-w-2xl text-xs text-ink/55">
-                    Export the worksheet as CSV or TSV. Only response counts and average scores are logged; raw answers and respondent codes are not saved.
+                    Import the Customers or Staff and Admin worksheet as CSV or TSV. Only post-test counts and averages are saved.
                   </p>
                 </div>
-                <label className="ui-button-secondary inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold">
+                <label className="file-chooser-button shrink-0">
                   <Upload size={15} aria-hidden="true" />
                   {isImportingSurvey ? "Importing…" : "Choose CSV/TSV"}
                   <input
@@ -1883,6 +1979,20 @@ export function AdminBusinessModules({
               </div>
             </div>
             <div className="px-4 pb-4 sm:px-6">
+              <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Audit log category">
+                {([{ id: "all", label: "All activity" }, { id: "messages", label: "Message logs" }] as const).map(({ id, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={auditScope === id}
+                    className={`min-h-10 rounded-lg border border-mist px-3 text-sm font-semibold ${auditScope === id ? "bg-[var(--app-accent-soft)] text-ink" : "hover:bg-porcelain"}`}
+                    onClick={() => { setAuditScope(id); setAuditPage(1); }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {auditScope === "messages" && <p className="mb-3 text-xs text-ink/65">Shows recorded SMS gateway outcomes and retry counts. Gateway acceptance does not confirm handset delivery.</p>}
               <div className="flex flex-wrap items-center gap-2">
                 <label className="relative block min-w-56 flex-1">
                   <span className="sr-only">Search audit logs</span>
@@ -1930,6 +2040,9 @@ export function AdminBusinessModules({
                   <tbody>
                     {paginatedAuditLogs.items.map((log, index) => {
                       const metadata = log.metadata ?? {};
+                      const survey = metadata.surveySummary && typeof metadata.surveySummary === "object"
+                        ? metadata.surveySummary as Record<string, unknown>
+                        : null;
                       const before = metadata.before ?? metadata.previous ?? "—";
                       const after = metadata.after ?? Object.fromEntries(
                         Object.entries(metadata).filter(([key]) => !["summary", "before", "previous", "status"].includes(key))
@@ -1942,7 +2055,74 @@ export function AdminBusinessModules({
                           <td data-label="Role" className="break-words px-3 py-3 text-xs text-ink/60">{log.actor_role}</td>
                           <td data-label="Action" className="break-words px-3 py-3">{log.summary}</td>
                           <td data-label="Before" className="break-words px-3 py-3 text-xs text-ink/55"><span className="line-clamp-3 break-all" title={formatAuditValue(before)}>{formatAuditValue(before)}</span></td>
-                          <td data-label="After" className="break-words px-3 py-3 text-xs text-ink/55"><span className="line-clamp-3 break-all" title={formatAuditValue(after)}>{formatAuditValue(after)}</span></td>
+                          <td data-label="After" className="break-words px-3 py-3 text-xs text-ink/55">
+                            {log.action === "forecast.model.trained" ? (
+                              <details>
+                                <summary className="cursor-pointer font-semibold text-ink">Training evidence</summary>
+                                <dl className="mt-2 space-y-2">
+                                  {[
+                                    ["Model ID", log.entity_id],
+                                    ["Imported CSV rows", metadata.importedRecords],
+                                    ["Completed-visit rows", metadata.operationalRecords],
+                                    ["Unique prepared source rows", metadata.trainingRecords],
+                                    ["Training rows", metadata.nTrain],
+                                    ["Holdout rows", metadata.nTest],
+                                    ["Holdout MAE (min)", metadata.maeTest],
+                                    ["Holdout RMSE (min)", metadata.rmseTest],
+                                    ["Baseline MAE (min)", metadata.baselineMae],
+                                    ["Baseline RMSE (min)", metadata.baselineRmse],
+                                    ["Holdout R²", metadata.r2Test],
+                                  ].map(([label, value]) => (
+                                    <div key={String(label)}>
+                                      <dt className="font-medium text-ink">{String(label)}</dt>
+                                      <dd>{typeof value === "number" || typeof value === "string" ? value : "—"}</dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                              </details>
+                            ) : log.action === "survey.summary_imported" && survey?.phase === "post-test" ? (
+                              <details>
+                                <summary className="cursor-pointer font-semibold text-ink">Post-test evidence</summary>
+                                <dl className="mt-2 space-y-2">
+                                  <div><dt className="font-medium text-ink">Respondent group</dt><dd>{String(survey.respondentGroup ?? "—")}</dd></div>
+                                  <div><dt className="font-medium text-ink">Respondents</dt><dd>{String(survey.responses ?? "—")}</dd></div>
+                                  {[
+                                    ["Self-reported wait (min)", survey.postWaitMinutes],
+                                    ["Queue experience (/5)", survey.postQueueExperience],
+                                    ["LynQ experience (/5)", survey.lynqExperience],
+                                    ["Comparison with manual process (/5)", survey.manualProcessComparison],
+                                  ].map(([label, metric]) =>
+                                    metric && typeof metric === "object" && "mean" in metric && typeof metric.mean === "number"
+                                      ? <div key={String(label)}><dt className="font-medium text-ink">{String(label)}</dt><dd>{metric.mean.toFixed(2)}</dd></div>
+                                      : null
+                                  )}
+                                </dl>
+                              </details>
+                            ) : log.action === "forecast.wait_evaluation.recorded" ? (
+                              <details>
+                                <summary className="cursor-pointer font-semibold text-ink">Evaluation evidence</summary>
+                                <dl className="mt-2 space-y-1">
+                                  <div><dt>From / to</dt><dd>{String(metadata.from ?? "—")} / {String(metadata.to ?? "—")}</dd></div>
+                                  <div><dt>Matched visits</dt><dd>{String(metadata.sampleCount ?? "—")}</dd></div>
+                                  <div><dt>MAE / RMSE (min)</dt><dd>{String(metadata.waitMeanAbsoluteErrorMinutes ?? "—")} / {String(metadata.waitRootMeanSquaredErrorMinutes ?? "—")}</dd></div>
+                                </dl>
+                              </details>
+                            ) : log.action.startsWith("notification.sms_") ? (
+                              <dl className="space-y-1">
+                                <div><dt className="font-medium text-ink">Milestone</dt><dd>{typeof metadata.milestone === "string" ? metadata.milestone.replaceAll("_", " ") : "—"}</dd></div>
+                                <div><dt className="font-medium text-ink">Attempts</dt><dd>{typeof metadata.attempts === "number" ? metadata.attempts : "—"}</dd></div>
+                                <div><dt className="font-medium text-ink">Gateway result</dt><dd>{log.action === "notification.sms_gateway_accepted" ? "Accepted" : "Failed"}</dd></div>
+                                {log.action === "notification.sms_gateway_accepted" && (
+                                  <>
+                                    {typeof metadata.gatewayAcceptedAt === "string" && (
+                                      <div><dt className="font-medium text-ink">Gateway accepted at</dt><dd><time dateTime={metadata.gatewayAcceptedAt}>{new Date(metadata.gatewayAcceptedAt).toLocaleString()}</time></dd></div>
+                                    )}
+                                    <div><dt className="font-medium text-ink">Phone receipt</dt><dd>Unverified</dd></div>
+                                  </>
+                                )}
+                              </dl>
+                            ) : <span className="line-clamp-3 break-all" title={formatAuditValue(after)}>{formatAuditValue(after)}</span>}
+                          </td>
                           <td data-label="Status" className="break-words px-3 py-3"><StatusBadge status={log.status}>{log.status}</StatusBadge></td>
                         </tr>
                       );
@@ -2209,7 +2389,7 @@ export function AdminBusinessModules({
                   <div className="mt-3 rounded-xl bg-[var(--app-canvas)] px-3 py-3">
                     <p className="text-sm font-semibold text-[var(--color-ink)]">Restore backup</p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-full bg-[var(--app-accent-soft)] px-4 text-xs font-semibold text-[var(--app-accent)] transition hover:opacity-80">
+                      <label className="file-chooser-button">
                         <Upload className="h-4 w-4" aria-hidden="true" />
                         {backupFile ? "Choose another file" : "Choose file"}
                         <input type="file" accept="application/json,.json" disabled={isSaving} onChange={(event) => {

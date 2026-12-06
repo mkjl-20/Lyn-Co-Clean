@@ -21,6 +21,16 @@ function getSeatStatusLabel(status: SeatStatus) {
   return "Not configured";
 }
 
+function describeSeat(seat: PublicServiceSeat | undefined, status: SeatStatus) {
+  if (status === "reserved") {
+    return seat?.manualStatus === "reserved" ? "Reserved by the salon" : "Reserved for a queued visit";
+  }
+  if (status === "unavailable") {
+    return seat?.isActive === false ? "Seat is inactive" : "Marked unavailable by the salon";
+  }
+  return getSeatStatusLabel(status);
+}
+
 export function CustomerSalonMap() {
   const [seats, setSeats] = useState<PublicServiceSeat[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -30,8 +40,11 @@ export function CustomerSalonMap() {
 
   useEffect(() => {
     let active = true;
+    let refreshing = false;
 
     async function refreshSeats() {
+      if (refreshing) return;
+      refreshing = true;
       try {
         const updatedSeats = await fetchPublicServiceSeats();
         if (active) {
@@ -43,15 +56,18 @@ export function CustomerSalonMap() {
           setErrorMessage(error instanceof Error ? error.message : "Unable to load salon seat availability.");
         }
       } finally {
+        refreshing = false;
         if (active) setIsLoading(false);
       }
     }
 
     void refreshSeats();
     const intervalId = window.setInterval(() => void refreshSeats(), 20_000);
+    window.addEventListener("focus", refreshSeats);
     return () => {
       active = false;
       window.clearInterval(intervalId);
+      window.removeEventListener("focus", refreshSeats);
     };
   }, []);
 
@@ -60,6 +76,8 @@ export function CustomerSalonMap() {
     counts[seat.status] += 1;
     return counts;
   }, { available: 0, reserved: 0, busy: 0, unavailable: 0 });
+  const allSeatsBooked = !isLoading && !errorMessage && seatCounts.available === 0
+    && seatCounts.busy + seatCounts.reserved > 0;
 
   return (
     <>
@@ -185,15 +203,16 @@ export function CustomerSalonMap() {
                 const status: SeatStatus = serviceSeat?.status ?? "not_configured";
                 const statusColor = SEAT_STATUS_COLORS[status];
                 const number = layoutId.split("-")[1];
+                const seatDescription = `${serviceSeat?.label ?? spot.label}: ${describeSeat(serviceSeat, status)}`;
 
                 return (
                   <g
                     key={layoutId}
                     className={`customer-map-seat customer-map-seat-${status}`}
                     transform={`translate(${spot.x} ${spot.y}) rotate(${spot.rot})`}
-                    aria-label={`${serviceSeat?.label ?? spot.label}: ${getSeatStatusLabel(status)}`}
+                    aria-label={seatDescription}
                   >
-                    <title>{`${serviceSeat?.label ?? spot.label} — ${getSeatStatusLabel(status)}`}</title>
+                    <title>{seatDescription}</title>
                     {spot.area === "shampoo" ? (
                       <>
                         <rect x="-62" y="-44" width="124" height="88" rx="14" fill="var(--app-surface)" stroke={statusColor} strokeWidth="5" />
@@ -236,6 +255,20 @@ export function CustomerSalonMap() {
               </span>
             ))}
           </div>
+          {allSeatsBooked && (
+            <p role="status" className="mt-3 rounded-lg border border-[var(--app-border)] px-3 py-2 text-center text-sm font-semibold">
+              All usable service seats are occupied or reserved. You can still join the waiting queue.
+            </p>
+          )}
+          {seatCounts.reserved + seatCounts.unavailable > 0 && (
+            <ul aria-label="Reserved and unavailable seats" className="mt-3 flex flex-wrap justify-center gap-2 text-xs text-ink/70">
+              {seats.filter((seat) => seat.status === "reserved" || seat.status === "unavailable").map((seat) => (
+                <li key={seat.id} className="rounded-lg border border-[var(--app-border)] px-2 py-1">
+                  <strong>{seat.label}</strong> · {describeSeat(seat, seat.status)}
+                </li>
+              ))}
+            </ul>
+          )}
           <p className="mt-3 text-center text-[11px] text-ink/55">Please check in at the front desk when you arrive.</p>
         </div>
       </aside>

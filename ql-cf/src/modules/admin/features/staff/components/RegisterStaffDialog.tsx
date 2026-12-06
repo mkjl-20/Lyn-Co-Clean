@@ -10,7 +10,6 @@ interface StaffRoleOption {
 const STAFF_ROLES: StaffRoleOption[] = [
   { role_key: "hairstylist", label: "Hairstylist" },
   { role_key: "nail_technician", label: "Nail Technician" },
-  { role_key: "pedicurist", label: "Pedicurist" },
   { role_key: "receptionist", label: "Receptionist" },
 ];
 

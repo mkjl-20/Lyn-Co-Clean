@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
-import { apiRequest } from "@/shared/lib/apiClient";
+import { ApiError, apiRequest } from "@/shared/lib/apiClient";
 import { supabaseClient } from "@/shared/lib/supabaseClient";
 import {
   FORECAST_DATASET_TEMPLATE_HEADERS,
@@ -26,7 +26,10 @@ interface TrainingResult {
   nTest: number;
   r2Test: number;
   maeTest: number;
+  rmseTest: number;
   baselineMae: number;
+  baselineRmse: number;
+  activated: boolean;
 }
 
 const IMPORT_BATCH_SIZE = 200;
@@ -209,7 +212,7 @@ export function ForecastDatasetImportPanel() {
       });
       setTrainingResult(result.result);
       setMessage(
-        `Model trained on ${result.result.trainingRecords.toLocaleString()} unique rows (${result.result.importedRecords.toLocaleString()} CSV and ${result.result.operationalRecords.toLocaleString()} completed system visits). Retrain to include later visits.`,
+        `Model trained on ${result.result.trainingRecords.toLocaleString()} unique rows (${result.result.importedRecords.toLocaleString()} CSV and ${result.result.operationalRecords.toLocaleString()} completed system visits). ${result.result.activated ? "Model activated." : "The new model did not beat the holdout baseline and was saved inactive."}`,
       );
       await loadStatus();
     } catch (error) {
@@ -242,7 +245,13 @@ export function ForecastDatasetImportPanel() {
       setMessage(`${result.deletedCount.toLocaleString()} training rows removed; ${result.deactivatedModelCount} trained model${result.deactivatedModelCount === 1 ? "" : "s"} deactivated. Upload a fresh CSV to train again.`);
       await loadStatus();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to clear forecasting training data.");
+      if (error instanceof ApiError && error.code === "FORECAST_RESET_UNAVAILABLE") {
+        setErrorMessage("The forecast reset function is unavailable. Check that the forecast reset migration is applied in Supabase.");
+      } else if (error instanceof ApiError && error.code === "FORECAST_RESET_PERMISSION") {
+        setErrorMessage("The API does not have permission to clear forecast data. Check the Supabase service-role configuration and reset function grant.");
+      } else {
+        setErrorMessage(error instanceof Error ? error.message : "Unable to clear forecasting training data.");
+      }
     } finally {
       setIsClearing(false);
     }
@@ -284,7 +293,7 @@ export function ForecastDatasetImportPanel() {
             accept=".csv,text/csv"
             onChange={(event) => void selectFile(event)}
             disabled={busy}
-            className="mt-1 block min-h-9 w-full rounded-lg border border-neutral-200 bg-white p-1.5 text-xs"
+            className="file-chooser-input mt-1 block w-full text-xs"
           />
           <span className="mt-1 block text-xs text-[var(--app-ink-muted)]">Use the template · 5 MB max · up to 20,000 rows</span>
         </label>
@@ -319,9 +328,11 @@ export function ForecastDatasetImportPanel() {
           <Metric label="Holdout R²" value={trainingResult.r2Test.toFixed(3)} />
           <Metric label="Model MAE" value={`${trainingResult.maeTest.toFixed(1)} min`} />
           <Metric label="Mean baseline MAE" value={`${trainingResult.baselineMae.toFixed(1)} min`} />
+          <Metric label="Model RMSE" value={`${trainingResult.rmseTest.toFixed(1)} min`} />
+          <Metric label="Mean baseline RMSE" value={`${trainingResult.baselineRmse.toFixed(1)} min`} />
         </div>
       )}
-      {status?.activeModel && !trainingResult && (
+      {status?.activeModel && (!trainingResult || !trainingResult.activated) && (
         <p className="mt-4 text-sm text-[var(--app-ink-muted)]">
           Active wait-time MLR: {Number(status.activeModel.n_train).toLocaleString()} training / {Number(status.activeModel.n_test).toLocaleString()} holdout rows · holdout MAE {Number(status.activeModel.mae_test).toFixed(1)} min vs {Number(status.activeModel.baseline_mae).toFixed(1)} min baseline · R² {status.activeModel.r2_test === null ? "—" : Number(status.activeModel.r2_test).toFixed(3)} · trained {new Date(status.activeModel.created_at).toLocaleString()}.
         </p>

@@ -7,6 +7,7 @@ import { normalizePhilippineSmsPhone } from "../services/marketingSms.js";
 import { getSalonSettings, validateSalonSettings } from "../services/systemSettings.js";
 import { buildAdminReport, isAdminReportType } from "../services/adminReports.js";
 import { buildSurveyAuditSummary } from "../services/surveyAuditSummary.js";
+import { getMatchedQueueWaitOutcomes } from "../services/forecastAnalytics.js";
 import { serviceSeatMatches } from "../services/queueRules.js";
 import { enqueueQueueSmsOnce } from "../services/queueNotifications.js";
 import { getAuthenticatedUser } from "./auth.js";
@@ -131,7 +132,7 @@ function staffCanCoverStationCategory(staffRole: string | null, category: string
     return hasStaffRole(staffRole, "hairstylist");
   }
   if (/nail|mani|pedi|foot/.test(categoryKey)) {
-    return hasStaffRole(staffRole, "nail_technician") || hasStaffRole(staffRole, "pedicurist");
+    return hasStaffRole(staffRole, "nail_technician");
   }
   return true;
 }
@@ -759,9 +760,10 @@ adminWorkspaceRouter.patch("/customer-service-seats/:seatId/availability", async
 
     const { data: reservations, error: reservationError } = await access.supabase
       .from("queue_entry_services")
-      .select("status, service_stage, customer_seat_reserved_until")
+      .select("status, service_stage, customer_seat_reserved_until, queue_entries!inner(status)")
       .eq("customer_service_seat_id", currentSeat.id)
-      .in("status", ["pending", "in_service"]);
+      .in("status", ["pending", "in_service"])
+      .in("queue_entries.status", ["waiting", "in_service"]);
     if (reservationError) throw reservationError;
     const now = Date.now();
     const hasActiveAssignment = (reservations ?? []).some((reservation) =>
@@ -1319,7 +1321,7 @@ adminWorkspaceRouter.post("/audit-logs/survey-summary", async (req, res) => {
       "survey.summary_imported",
       "survey_summary",
       null,
-      `Imported anonymous pre/post survey summary (${surveySummary.responses} responses).`,
+      `Imported anonymous post-test survey summary for ${surveySummary.respondentGroup} (${surveySummary.responses} responses).`,
       {
         surveySummary,
         rawResponsesStored: false,
@@ -2134,6 +2136,63 @@ adminWorkspaceRouter.patch("/transaction-adjustments/:adjustmentId/:decision", a
   } catch (error) {
     console.error("POS adjustment review failed:", error);
     res.status(500).json({ success: false, message: error instanceof Error ? error.message : "Unable to review the refund or void." });
+  }
+});
+
+adminWorkspaceRouter.get("/transactions/:transactionId/messages", async (req, res) => {
+  try {
+    const access = await requireAdmin(req, res);
+    if (!access) return;
+
+    const { data: transaction, error: transactionError } = await access.supabase
+      .from("pos_transactions")
+      .select("queue_entry_id")
+      .eq("id", req.params.transactionId)
+      .maybeSingle();
+    if (transactionError) throw transactionError;
+    if (!transaction) {
+      res.status(404).json({ success: false, message: "Transaction not found." });
+      return;
+    }
+    if (!transaction.queue_entry_id) {
+      res.json({ success: true, messages: [], waitEvidence: null });
+      return;
+    }
+
+    const [{ data: messages, error }, { data: entry, error: entryError }] = await Promise.all([
+      access.supabase
+        .from("queue_sms_outbox")
+        .select("id, milestone, status, attempts, created_at, sent_at")
+        .eq("queue_entry_id", transaction.queue_entry_id)
+        .order("created_at", { ascending: true }),
+      access.supabase
+        .from("queue_entries")
+        .select("status, predicted_wait_min, actual_wait_min")
+        .eq("id", transaction.queue_entry_id)
+        .maybeSingle(),
+    ]);
+    if (entryError) throw entryError;
+    if (error) console.error("Transaction SMS history lookup failed:", error);
+
+    const outcome = entry ? {
+      status: entry.status,
+      predictedWaitMinutes: entry.predicted_wait_min === null ? null : Number(entry.predicted_wait_min),
+      actualWaitMinutes: entry.actual_wait_min === null ? null : Number(entry.actual_wait_min),
+    } : null;
+    const [matched] = outcome ? getMatchedQueueWaitOutcomes([outcome]) : [];
+    res.json({
+      success: true,
+      messages: messages ?? [],
+      messageLogsUnavailable: Boolean(error),
+      waitEvidence: outcome ? {
+        predictedMinutes: outcome.predictedWaitMinutes,
+        actualMinutes: outcome.actualWaitMinutes,
+        absoluteErrorMinutes: matched ? Math.abs(Number(matched.predictedWaitMinutes) - Number(matched.actualWaitMinutes)) : null,
+      } : null,
+    });
+  } catch (error) {
+    console.error("Transaction message log load failed:", error);
+    res.status(500).json({ success: false, message: "Unable to load this transaction's evidence." });
   }
 });
 

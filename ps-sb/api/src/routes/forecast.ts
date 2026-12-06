@@ -1,14 +1,15 @@
 import { Router, type Request, type Response } from "express";
 import { createHash } from "node:crypto";
-import { getSupabase, getSupabaseAdmin } from "../lib/supabase.js";
+import { getSupabase, getSupabaseAdmin, isMissingWaitEvidenceColumns } from "../lib/supabase.js";
 import { computeHybridForecast, persistForecastLog } from "../services/forecast.js";
 import {
 
   resolveAnalyticsDateRange,
+  getMatchedQueueWaitOutcomes,
   summarizeQueueWaitAccuracy,
   summarizeServiceDurations,
 } from "../services/forecastAnalytics.js";
-import { trainDemandForecast } from "../services/demandForecast.js";
+import { buildImportedDemandScenario, trainDemandForecast } from "../services/demandForecast.js";
 import {
   OPERATIONAL_MLR_FEATURES,
   trainForecastModel,
@@ -257,7 +258,41 @@ forecastRouter.get("/", async (req, res) => {
   }
 });
 
-forecastRouter.get("/analytics", async (req, res) => {
+async function loadWaitEvaluationVisits(supabase: ReturnType<typeof getSupabaseAdmin>, from: string, to: string) {
+  const pageSize = 500;
+  const makeQuery = <Columns extends string>(columns: Columns) => supabase.from("queue_entries")
+    .select(columns)
+    .in("status", ["completed", "no_show"])
+    .gte("created_at", from)
+    .lt("created_at", to)
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true });
+  const columns = "id, ticket_number, status, created_at, predicted_wait_min, actual_wait_min";
+  const query = makeQuery(`${columns}, workload_wait_min, wait_model_id`);
+  const first = await query.range(0, pageSize - 1);
+  if (isMissingWaitEvidenceColumns(first.error)) {
+    const legacyQuery = makeQuery(columns);
+    const visits = [];
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await legacyQuery.range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      visits.push(...(data ?? []).map((row) => ({ ...row, workload_wait_min: null, wait_model_id: null })));
+      if (!data || data.length < pageSize) return visits;
+    }
+  }
+  if (first.error) throw first.error;
+  const visits = [...(first.data ?? [])];
+  let pageLength = visits.length;
+  while (pageLength === pageSize) {
+    const { data, error } = await query.range(visits.length, visits.length + pageSize - 1);
+    if (error) throw error;
+    pageLength = data?.length ?? 0;
+    visits.push(...(data ?? []));
+  }
+  return visits;
+}
+
+async function loadForecastAnalytics(req: Request, res: Response) {
   try {
     const user = await getAuthenticatedUser(req);
     if (!user) {
@@ -320,7 +355,7 @@ forecastRouter.get("/analytics", async (req, res) => {
     const crowdThreshold = await getCrowdThreshold();
     const historyFrom = new Date();
     historyFrom.setUTCMonth(historyFrom.getUTCMonth() - 24);
-    const [waitingRes, inServiceRes, completedRes, appointmentsRes, staffRes, serviceDurationsRes, outcomeRes, forecast, eventCalendar, monthlyHistoryRes] =
+    const [waitingRes, inServiceRes, completedRes, appointmentsRes, staffRes, serviceDurationsRes, outcomeRows, forecast, eventCalendar, monthlyHistoryRes] =
       await Promise.all([
         supabase.from("queue_entries").select("id", { count: "exact", head: true }).eq("status", "waiting"),
         supabase.from("queue_entries").select("id", { count: "exact", head: true }).eq("status", "in_service"),
@@ -348,13 +383,7 @@ forecastRouter.get("/analytics", async (req, res) => {
           .gte("completed_at", dayStartIso)
           .lt("completed_at", dayEndIso)
           .limit(5000),
-        supabase
-          .from("queue_entries")
-          .select("status, created_at, predicted_wait_min, actual_wait_min")
-          .in("status", ["completed", "no_show"])
-          .gte("created_at", dayStartIso)
-          .lt("created_at", dayEndIso)
-          .limit(5000),
+        loadWaitEvaluationVisits(supabase, dayStartIso, dayEndIso),
         computeHybridForecast(crowdThreshold, supabase, forecastDate),
         loadForecastEvents(supabase, forecastDate),
         supabase
@@ -364,7 +393,7 @@ forecastRouter.get("/analytics", async (req, res) => {
           .limit(10000),
       ]);
 
-    for (const result of [waitingRes, inServiceRes, completedRes, appointmentsRes, staffRes, serviceDurationsRes, outcomeRes, monthlyHistoryRes]) {
+    for (const result of [waitingRes, inServiceRes, completedRes, appointmentsRes, staffRes, serviceDurationsRes, monthlyHistoryRes]) {
       if (result.error) throw result.error;
     }
 
@@ -404,11 +433,47 @@ forecastRouter.get("/analytics", async (req, res) => {
     const averageServiceMinutes = durations.length
       ? durations.reduce((total, duration) => total + duration, 0) / durations.length
       : 30;
-    const waitAccuracy = summarizeQueueWaitAccuracy((outcomeRes.data ?? []).map((entry) => ({
+    const waitOutcomes = outcomeRows.map((entry) => ({
+      ticketNumber: entry.ticket_number,
+      entryId: entry.id,
+      joinedAt: entry.created_at,
       status: entry.status,
       predictedWaitMinutes: entry.predicted_wait_min === null ? null : Number(entry.predicted_wait_min),
       actualWaitMinutes: entry.actual_wait_min === null ? null : Number(entry.actual_wait_min),
-    })));
+      workloadWaitMinutes: entry.workload_wait_min === null ? null : Number(entry.workload_wait_min),
+      modelId: entry.wait_model_id,
+    }));
+    const waitAccuracy = summarizeQueueWaitAccuracy(waitOutcomes);
+    const waitSamples = getMatchedQueueWaitOutcomes(waitOutcomes).map((outcome) => ({
+      entryId: outcome.entryId,
+      ticketNumber: outcome.ticketNumber,
+      joinedAt: outcome.joinedAt,
+      predictedMinutes: Number(outcome.predictedWaitMinutes),
+      actualMinutes: Number(outcome.actualWaitMinutes),
+      workloadMinutes: outcome.workloadWaitMinutes,
+      modelId: outcome.modelId,
+    }));
+    const recordEvaluation = req.method === "POST";
+    if (recordEvaluation) {
+      if (!waitSamples.length) {
+        res.status(409).json({ success: false, message: "There are no matched completed visits to record for this period." });
+        return;
+      }
+      await writeAuditLog({
+        actorId: user.id,
+        action: "forecast.wait_evaluation.recorded",
+        entityType: "forecast_evaluation",
+        entityId: null,
+        summary: `Recorded wait accuracy for ${waitSamples.length} matched visits.`,
+        metadata: {
+          from: dateRange.from,
+          to: dateRange.to,
+          endpoint: "first_service_start",
+          ...waitAccuracy,
+          samples: waitSamples,
+        },
+      });
+    }
     const staffingRecommendations = adjustedForecast.hourly.map((hour) => {
       const recommendedStaff = Math.ceil(hour.hybrid * averageServiceMinutes / 60);
       return {
@@ -440,6 +505,26 @@ forecastRouter.get("/analytics", async (req, res) => {
       .slice(-3)
       .reduce((sum, month) => sum + month.count, 0) / 3;
     const demandModel = trainDemandForecast(monthlyHistoryRes.data ?? [], forecastDate);
+    const importedArrivals: { arrived_at: string; duration_min: number }[] = [];
+    const historyPageSize = 1000;
+    for (let offset = 0; ; offset += historyPageSize) {
+      const { data, error } = await supabase.from("service_history")
+        .select("arrived_at, duration_min")
+        .order("arrived_at")
+        .order("id")
+        .range(offset, offset + historyPageSize - 1);
+      if (error) {
+        console.error("Imported demand history load failed:", error);
+        importedArrivals.length = 0;
+        break;
+      }
+      importedArrivals.push(...(data ?? []).map((row) => ({
+        arrived_at: row.arrived_at,
+        duration_min: Number(row.duration_min),
+      })).filter((row) => Number.isFinite(Date.parse(row.arrived_at))
+        && Number.isFinite(row.duration_min) && row.duration_min > 0));
+      if (!data || data.length < historyPageSize) break;
+    }
     const monthlyForecast = Array.from({ length: 3 }, (_, index) => {
       const monthDate = new Date(selectedMonth);
       monthDate.setUTCMonth(monthDate.getUTCMonth() + index + 1);
@@ -478,8 +563,11 @@ forecastRouter.get("/analytics", async (req, res) => {
       forecastAccuracy: {
         available: waitAccuracy.sampleCount > 0,
         sampleCount: waitAccuracy.sampleCount,
+        ...(req.query.includeWaitSamples === "1" ? { waitSamples } : {}),
         linkedOutcomeCount: waitAccuracy.linkedOutcomeCount,
         waitMeanAbsoluteErrorMinutes: waitAccuracy.waitMeanAbsoluteErrorMinutes,
+        waitRootMeanSquaredErrorMinutes: waitAccuracy.waitRootMeanSquaredErrorMinutes,
+        workloadComparison: waitAccuracy.workloadComparison,
         noShowBrierScore: null,
         averagePredictedWaitMinutes: waitAccuracy.averagePredictedWaitMinutes,
         message: waitAccuracy.sampleCount > 0
@@ -496,6 +584,7 @@ forecastRouter.get("/analytics", async (req, res) => {
         },
       },
       monthlyForecast: { history: monthHistory, forecast: monthlyForecast },
+      importedDemandScenario: buildImportedDemandScenario(importedArrivals, staffRes.count ?? 0),
       eventAdjustment: {
         date: forecastDate,
         demandMultiplier: eventMultiplier,
@@ -510,7 +599,10 @@ forecastRouter.get("/analytics", async (req, res) => {
       message: error instanceof Error ? error.message : "Analytics failed.",
     });
   }
-});
+}
+
+forecastRouter.get("/analytics", loadForecastAnalytics);
+forecastRouter.post("/analytics", loadForecastAnalytics);
 
 forecastRouter.get("/dataset/status", async (req, res) => {
   try {
@@ -551,6 +643,24 @@ forecastRouter.post("/dataset/clear", async (req, res) => {
     const access = await requireForecastAdmin(req, res);
     if (!access) return;
     const { data, error } = await access.supabase.rpc("clear_forecast_training_data");
+    if (error?.code === "PGRST202" || error?.code === "42883") {
+      console.error("Forecast dataset reset function unavailable:", error);
+      res.status(503).json({
+        success: false,
+        code: "FORECAST_RESET_UNAVAILABLE",
+        message: "The forecast reset function is unavailable. Check that the forecast reset migration is applied to the Supabase project used by this API.",
+      });
+      return;
+    }
+    if (error?.code === "42501") {
+      console.error("Forecast dataset reset permission denied:", error);
+      res.status(503).json({
+        success: false,
+        code: "FORECAST_RESET_PERMISSION",
+        message: "The API lacks database permission to reset forecast data. Check the Supabase service-role configuration and reset function grant.",
+      });
+      return;
+    }
     if (error) throw error;
 
     const result = Array.isArray(data) ? data[0] : data;
@@ -724,10 +834,11 @@ forecastRouter.post("/dataset/train", async (req, res) => {
 
     const operationalRows = await loadOperationalForecastRows(access.supabase);
     const trainingRows = mergeTrainingRows(history, operationalRows);
-    const result = trainForecastModel(
-      trainingRows,
-      operationalRows.length > 0 ? OPERATIONAL_MLR_FEATURES : undefined,
+    const hasArrivalType = trainingRows.every((row) =>
+      ["walk-in", "appointment"].includes(row.customer_type?.trim().toLowerCase() ?? "")
     );
+    const features = OPERATIONAL_MLR_FEATURES.filter((feature) => feature !== "walk_in" || hasArrivalType);
+    const result = trainForecastModel(trainingRows, features);
     const { data: savedModel, error: saveError } = await access.supabase
       .from("mlr_models")
       .insert({
@@ -744,39 +855,47 @@ forecastRouter.post("/dataset/train", async (req, res) => {
       .single();
     if (saveError) throw saveError;
 
-    const { error: activateError } = await access.supabase.rpc("activate_mlr_model", {
-      p_model_id: savedModel.id,
-    });
-    if (activateError) throw activateError;
+    const eligibleForActivation = result.maeTest < result.baselineMae;
+    const runEvidence = {
+      importedRecords: history.length,
+      operationalRecords: operationalRows.length,
+      trainingRecords: trainingRows.length,
+      datasetFingerprint: createHash("sha256").update(JSON.stringify(trainingRows)).digest("hex"),
+      features: result.model.features,
+      nTrain: result.nTrain,
+      nTest: result.nTest,
+      maeTest: result.maeTest,
+      rmseTest: result.rmseTest,
+      baselineMae: result.baselineMae,
+      baselineRmse: result.baselineRmse,
+      r2Test: result.r2Test,
+      modelId: savedModel.id,
+      eligibleForActivation,
+    };
     await writeAuditLog({
       actorId: access.user.id,
       action: "forecast.model.trained",
       entityType: "mlr_model",
       entityId: savedModel.id,
-      summary: "Trained and activated an MLR wait-time model.",
-      metadata: {
-        importedRecords: history.length,
-        operationalRecords: operationalRows.length,
-        trainingRecords: trainingRows.length,
-        nTrain: result.nTrain,
-        nTest: result.nTest,
-        maeTest: result.maeTest,
-        baselineMae: result.baselineMae,
-        r2Test: result.r2Test,
-      },
+      summary: eligibleForActivation ? "Trained an MLR wait-time model that beat the holdout baseline." : "Trained an MLR wait-time model that did not beat the holdout baseline.",
+      metadata: runEvidence,
     });
+    if (eligibleForActivation) {
+      const { error: activateError } = await access.supabase.rpc("activate_mlr_model", {
+        p_model_id: savedModel.id,
+      });
+      if (activateError) throw activateError;
+      await writeAuditLog({
+        actorId: access.user.id,
+        action: "forecast.model.activated",
+        entityType: "mlr_model",
+        entityId: savedModel.id,
+        summary: "Activated an MLR wait-time model.",
+      });
+    }
     res.json({
       success: true,
-      result: {
-        importedRecords: history.length,
-        operationalRecords: operationalRows.length,
-        trainingRecords: trainingRows.length,
-        nTrain: result.nTrain,
-        nTest: result.nTest,
-        r2Test: result.r2Test,
-        maeTest: result.maeTest,
-        baselineMae: result.baselineMae,
-      },
+      result: { ...runEvidence, activated: eligibleForActivation },
     });
   } catch (error) {
     console.error("Forecast model training failed:", error);
@@ -802,19 +921,30 @@ forecastRouter.get("/crowd-status", async (req, res) => {
       res.status(403).json({ success: false, message: "Active staff access is required to view queue crowding status." });
       return;
     }
-    const [{ count, error }, threshold] = await Promise.all([
+    const arrivalWindowMinutes = 15;
+    const now = Date.now();
+    const [waitingResult, arrivalResult, threshold] = await Promise.all([
       supabase.from("queue_entries")
         .select("id", { count: "exact", head: true })
         .eq("status", "waiting"),
+      supabase.from("queue_entries")
+        .select("id", { count: "exact", head: true })
+        .gte("created_at", new Date(now - arrivalWindowMinutes * 60_000).toISOString())
+        .lte("created_at", new Date(now).toISOString()),
       getCrowdThreshold(),
     ]);
-    if (error) throw error;
-    const waiting = count ?? 0;
+    if (waitingResult.error) throw waitingResult.error;
+    if (arrivalResult.error) throw arrivalResult.error;
+    const waiting = waitingResult.count ?? 0;
+    const recentArrivals = arrivalResult.count ?? 0;
     res.json({
       success: true,
       waiting,
       threshold,
       crowded: waiting >= threshold,
+      recentArrivals,
+      arrivalWindowMinutes,
+      arrivalSurge: recentArrivals >= threshold,
     });
   } catch (error) {
     console.error("Queue crowd status load failed:", error);

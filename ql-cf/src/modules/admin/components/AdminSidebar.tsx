@@ -1,15 +1,21 @@
+import { useEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/shared/context/useAuth";
 import { DEFAULT_SALON_LOGO_SRC, useSalonBranding } from "@/shared/context/SalonBrandingContext";
 import { SalonLogoImage } from "@/shared/components/SalonLogoImage";
+import { LogoutConfirmationDialog } from "@/shared/components/LogoutConfirmationDialog";
 import {
   ChartLine,
+  ChevronDown,
   CircleUserRound,
   CreditCard,
   Database,
   FileText,
   House,
+  KeyRound,
   ListOrdered,
+  LogOut,
   Monitor,
   PanelLeft,
   Percent,
@@ -84,14 +90,46 @@ function NavIcon({ label, className = "h-4 w-4" }: { label: string; className?: 
 
 export function AdminSidebar({ isMobileOpen, onMobileClose }: { isMobileOpen: boolean; onMobileClose: () => void }) {
   const { pathname } = useLocation();
-  const { currentUser } = useAuth();
+  const navigate = useNavigate();
+  const { currentUser, logout } = useAuth();
   const { logoDataUrl } = useSalonBranding();
   const logoSrc = logoDataUrl || DEFAULT_SALON_LOGO_SRC;
+  const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
+  const [showLogoutConfirmation, setShowLogoutConfirmation] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isProfileMenuOpen) return;
+
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !profileMenuRef.current?.contains(event.target)) {
+        setIsProfileMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsProfileMenuOpen(false);
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isProfileMenuOpen]);
+
+  async function handleLogout() {
+    await logout();
+    setShowLogoutConfirmation(false);
+    setIsProfileMenuOpen(false);
+    onMobileClose();
+    navigate("/lyn-co/login", { replace: true });
+  }
 
   return (
     <aside className={`admin-sidebar fixed inset-y-0 left-0 z-50 h-dvh w-60 shrink-0 overflow-hidden border-r text-[var(--color-ink)] transition-transform duration-300 md:relative md:z-50 md:translate-x-0 ${isMobileOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`}>
       <div className="flex h-full flex-col">
-        <div className="flex items-center gap-2 border-b border-[var(--admin-border)] px-3 py-3">
+        <div className="flex min-h-14 items-center gap-2 border-b border-[var(--admin-border)] px-4">
           <div className="min-w-0 flex-1">
             <SalonLogoImage
               src={logoSrc}
@@ -114,7 +152,7 @@ export function AdminSidebar({ isMobileOpen, onMobileClose }: { isMobileOpen: bo
             {MENU_GROUPS.map((group) => (
               <div key={group.label} className="py-0.5">
                 <div className="flex items-center gap-2.5 px-3 py-1">
-                  <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-[var(--app-ink-muted)]">{group.label}</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--app-ink-muted)]">{group.label}</span>
                 </div>
                 <div className="space-y-1 px-1">
                   {group.items.map(([label, path]) => (
@@ -140,26 +178,79 @@ export function AdminSidebar({ isMobileOpen, onMobileClose }: { isMobileOpen: bo
         </nav>
 
         <div className="shrink-0 border-t border-[var(--admin-border)] p-3">
-          <NavLink
-            to="/admin/account"
-            onClick={onMobileClose}
-            className={({ isActive }) => {
-              const active = isActive || pathname === "/lyn-co/admin/account";
-              return `admin-sidebar-profile flex min-h-14 items-center gap-3 rounded-xl px-2.5 py-2 transition-colors ${active ? "is-active" : "text-[var(--app-ink-muted)] hover:bg-[var(--app-canvas)] hover:text-[var(--color-ink)]"}`;
-            }}
-          >
-            <span className="admin-sidebar-avatar flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--app-border)] bg-[var(--app-canvas)] text-[var(--color-ink)]">
-              {currentUser?.avatarUrl
-                ? <img src={currentUser.avatarUrl} alt="" className="h-full w-full object-cover" />
-                : <CircleUserRound size={20} strokeWidth={1.7} aria-hidden="true" />}
-            </span>
-            <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold">{currentUser?.fullName || "Admin profile"}</span>
-              <span className="block text-xs opacity-75">Admin profile</span>
-            </span>
-          </NavLink>
+          <div className="relative" ref={profileMenuRef}>
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={isProfileMenuOpen}
+              aria-label="Open admin account menu"
+              onClick={() => setIsProfileMenuOpen((open) => !open)}
+              className={`admin-sidebar-profile flex min-h-14 w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${pathname === "/lyn-co/admin/account" || pathname === "/admin/account" ? "is-active" : "text-[var(--app-ink-muted)] hover:bg-[var(--app-canvas)] hover:text-[var(--color-ink)]"}`}
+            >
+              <span className="admin-sidebar-avatar flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--app-border)] bg-[var(--app-canvas)] text-[var(--color-ink)]">
+                {currentUser?.avatarUrl
+                  ? <img src={currentUser.avatarUrl} alt="" className="h-full w-full object-cover" />
+                  : <CircleUserRound size={20} strokeWidth={1.7} aria-hidden="true" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-semibold">{currentUser?.fullName || "Admin profile"}</span>
+                <span className="block text-xs opacity-75">Admin profile</span>
+              </span>
+              <ChevronDown size={16} className={`shrink-0 transition-transform ${isProfileMenuOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+            </button>
+            {isProfileMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Admin account options"
+                className="absolute bottom-full left-0 right-0 z-[60] mb-2 overflow-hidden rounded-xl border border-[var(--admin-border)] bg-[var(--admin-white)] p-1.5 text-[var(--admin-ink)] shadow-lg"
+              >
+                <NavLink
+                  to="/lyn-co/admin/account"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    onMobileClose();
+                  }}
+                  className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-[var(--admin-page)]"
+                >
+                  <CircleUserRound size={16} aria-hidden="true" />
+                  Admin profile
+                </NavLink>
+                <NavLink
+                  to="/lyn-co/admin/change-password"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    onMobileClose();
+                  }}
+                  className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-[var(--admin-page)]"
+                >
+                  <KeyRound size={16} aria-hidden="true" />
+                  Reset password
+                </NavLink>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsProfileMenuOpen(false);
+                    setShowLogoutConfirmation(true);
+                  }}
+                  className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm font-medium text-[var(--app-danger)] hover:bg-[var(--admin-page)]"
+                >
+                  <LogOut size={16} aria-hidden="true" />
+                  Log out
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
+      {showLogoutConfirmation && (
+        <LogoutConfirmationDialog
+          onCancel={() => setShowLogoutConfirmation(false)}
+          onConfirm={handleLogout}
+        />
+      )}
     </aside>
   );
 }

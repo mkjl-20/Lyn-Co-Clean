@@ -1,14 +1,13 @@
-export type StaffJobRole = "hairstylist" | "nail_technician" | "pedicurist" | "receptionist";
+export type StaffJobRole = "hairstylist" | "nail_technician" | "receptionist";
 
 const STAFF_ROLES = new Set<StaffJobRole>([
   "hairstylist",
   "nail_technician",
-  "pedicurist",
   "receptionist",
 ]);
 
 function normalizeRole(role: string): StaffJobRole | null {
-  const normalized = role === "manicurist" ? "nail_technician" : role;
+  const normalized = role === "manicurist" || role === "pedicurist" ? "nail_technician" : role;
   return STAFF_ROLES.has(normalized as StaffJobRole) ? normalized as StaffJobRole : null;
 }
 
@@ -42,7 +41,7 @@ export function getStaffServiceLanes(value: string | null | undefined): Array<"h
   if (!roles) return [];
   const lanes: Array<"hair" | "nails"> = [];
   if (roles.includes("hairstylist")) lanes.push("hair");
-  if (roles.includes("nail_technician") || roles.includes("pedicurist")) lanes.push("nails");
+  if (roles.includes("nail_technician")) lanes.push("nails");
   return lanes;
 }
 

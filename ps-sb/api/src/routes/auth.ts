@@ -339,7 +339,10 @@ authRouter.post("/change-password", async (req, res) => {
       return;
     }
 
-    const { error: passwordError } = await getSupabaseAdmin().auth.admin.updateUserById(user.id, { password: newPassword });
+    const { error: passwordError } = await supabase.auth.admin.updateUserById(user.id, {
+      password: newPassword,
+      user_metadata: { must_change_password: false },
+    });
     if (passwordError) {
       res.status(400).json({ success: false, message: passwordError.message });
       return;

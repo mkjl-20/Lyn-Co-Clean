@@ -4,11 +4,10 @@ export interface SurveyMetricSummary {
 }
 
 export interface SurveyAuditSummary {
+  respondentGroup: "Customers" | "Staff and administrator";
   responses: number;
-  pairedWaitResponses: number;
-  preWaitMinutes: SurveyMetricSummary;
-  postWaitMinutes: SurveyMetricSummary;
-  preQueueExperience: SurveyMetricSummary;
+  phase: "post-test";
+  postWaitMinutes?: SurveyMetricSummary;
   postQueueExperience: SurveyMetricSummary;
   lynqExperience: SurveyMetricSummary;
   manualProcessComparison: SurveyMetricSummary;
@@ -92,54 +91,44 @@ function summarizeWaits(rows: string[][], columnIndex: number): SurveyMetricSumm
 
 export function buildSurveyAuditSummary(contents: string): SurveyAuditSummary {
   const cleanContents = contents.replace(/^\uFEFF/, "");
-  const lines = cleanContents.split(/\r?\n/);
-  const headerLine = lines.find((line) => /respondent code/i.test(line) && /CW1\./i.test(line));
-  if (!headerLine) throw new Error("Survey file must include the pre/post survey column headers.");
-  const delimiter = headerLine.includes("\t") ? "\t" : ",";
-  const rows = parseDelimitedRows(cleanContents, delimiter);
-  const headerIndex = rows.findIndex((row) =>
-    row.some((value) => /^respondent code$/i.test(value.trim()))
-    && row.some((value) => /^CW1\./i.test(value.trim()))
+  const customerPrefix = "A3. Experience with the Queue Process (same statements as the pre-test) [";
+  const staffPrefix = "B2. Queue Operations (same statements as the pre-test) [";
+  const headerLine = cleanContents.split(/\r?\n/).find((line) =>
+    /respondent code/i.test(line) && (line.includes(customerPrefix) || line.includes(staffPrefix))
   );
-  if (headerIndex < 0) throw new Error("Survey file must include the respondent code and wait-time columns.");
+  if (!headerLine) throw new Error("Survey file must include the post-test survey column headers.");
+
+  const rows = parseDelimitedRows(cleanContents, headerLine.includes("\t") ? "\t" : ",");
+  const headerIndex = rows.findIndex((row) => row.some((cell) => /^respondent code$/i.test(cell.trim())));
+  if (headerIndex < 0) throw new Error("Survey file must include the respondent code column.");
 
   const headers = rows[headerIndex].map((value) => value.trim());
-  const surveyRows = rows.slice(headerIndex + 1);
-  if (surveyRows.length === 0 || surveyRows.length > 5000) {
-    throw new Error("Survey file must contain between 1 and 5,000 responses.");
-  }
-  const waitIndices = headers.flatMap((header, index) =>
-    /^CW1\. In your own estimate/i.test(header) ? [index] : []
+  const indices = (prefix: string) => headers.flatMap((header, index) => header.startsWith(prefix) ? [index] : []);
+  const staff = indices(staffPrefix).length > 0;
+  const queueIndices = indices(staff ? staffPrefix : customerPrefix);
+  const experienceIndices = indices(staff ? "B3. Experience Using LynQ [" : "A4. Experience Using LynQ [");
+  const comparisonIndices = indices(staff
+    ? "B4. Comparison with the Previous Manual Process ["
+    : "A5. Comparison with the Previous Manual Process [");
+  const waitIndices = staff ? [] : indices("CW1. In your own estimate");
+  const waitIndex = waitIndices[waitIndices.length - 1];
+  const ratings = [...queueIndices, ...experienceIndices, ...comparisonIndices];
+  const postRows = rows.slice(headerIndex + 1).filter((row) =>
+    ratings.some((index) => numericValue(row, index, 1, 5) !== null)
+    || (waitIndex !== undefined && numericValue(row, waitIndex, 0, 1440) !== null)
   );
-  if (waitIndices.length < 2) throw new Error("Survey file must include both pre-test and post-test wait-time columns.");
-
-  const ratingIndices = (prefix: string) => headers.flatMap((header, index) =>
-    header.startsWith(prefix) ? [index] : []
-  );
-  const preQueueIndices = ratingIndices("A3. Experience with the Current Queue Process [");
-  const postQueueIndices = ratingIndices("A3. Experience with the Queue Process (same statements as the pre-test) [");
-  const lynqIndices = ratingIndices("A4. Experience Using LynQ [");
-  const comparisonIndices = ratingIndices("A5. Comparison with the Previous Manual Process [");
-  const preWaitMinutes = summarizeWaits(surveyRows, waitIndices[0]);
-  const postWaitMinutes = summarizeWaits(surveyRows, waitIndices[1]);
-  if (preWaitMinutes.responses === 0 || postWaitMinutes.responses === 0) {
-    throw new Error("Survey file must include numeric pre-test and post-test wait times.");
+  if (!postRows.length || postRows.length > 5000) {
+    throw new Error("Survey file must contain between 1 and 5,000 post-test responses.");
   }
-
-  const pairedWaitResponses = surveyRows.filter((row) =>
-    numericValue(row, waitIndices[0], 0, 1440) !== null
-    && numericValue(row, waitIndices[1], 0, 1440) !== null
-  ).length;
 
   return {
-    responses: surveyRows.length,
-    pairedWaitResponses,
-    preWaitMinutes,
-    postWaitMinutes,
-    preQueueExperience: summarizeRatings(surveyRows, preQueueIndices),
-    postQueueExperience: summarizeRatings(surveyRows, postQueueIndices),
-    lynqExperience: summarizeRatings(surveyRows, lynqIndices),
-    manualProcessComparison: summarizeRatings(surveyRows, comparisonIndices),
+    respondentGroup: staff ? "Staff and administrator" : "Customers",
+    phase: "post-test",
+    responses: postRows.length,
+    ...(waitIndex === undefined ? {} : { postWaitMinutes: summarizeWaits(postRows, waitIndex) }),
+    postQueueExperience: summarizeRatings(postRows, queueIndices),
+    lynqExperience: summarizeRatings(postRows, experienceIndices),
+    manualProcessComparison: summarizeRatings(postRows, comparisonIndices),
     rawResponsesStored: false,
   };
 }

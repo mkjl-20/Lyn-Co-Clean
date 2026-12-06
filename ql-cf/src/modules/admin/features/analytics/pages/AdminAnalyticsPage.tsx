@@ -9,6 +9,7 @@ import {
   type MonthlyForecast,
   type ForecastAccuracy,
   type StaffingRecommendation,
+  type ImportedDemandScenario,
   type ServiceDurationSummary,
 } from "../services/forecastService";
 import { AdminPageLayout } from "../../../components/AdminPageLayout";
@@ -81,11 +82,14 @@ export function AdminAnalyticsPage() {
   const [stats, setStats] = useState<AnalyticsSnapshot | null>(null);
   const [forecast, setForecast] = useState<HybridForecast | null>(null);
   const [staffingRecommendations, setStaffingRecommendations] = useState<StaffingRecommendation[]>([]);
+  const [importedDemandScenario, setImportedDemandScenario] = useState<ImportedDemandScenario | null>(null);
   const [serviceDurationReport, setServiceDurationReport] = useState<ServiceDurationSummary[]>([]);
   const [monthlyForecast, setMonthlyForecast] = useState<MonthlyForecast | null>(null);
   const [averageServiceMinutes, setAverageServiceMinutes] = useState(30);
   const [forecastAccuracy, setForecastAccuracy] = useState<ForecastAccuracy | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [evaluationStatus, setEvaluationStatus] = useState("");
+  const [isRecordingEvaluation, setIsRecordingEvaluation] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [analyticsPeriod] = useState<"day" | "week" | "month" | "year">("day");
   const [analyticsDate, setAnalyticsDate] = useState(getManilaToday);
@@ -108,6 +112,21 @@ export function AdminAnalyticsPage() {
   const manilaToday = getManilaToday();
   const appliedFromDate = analyticsRange?.from ?? analyticsDate;
   const appliedToDate = analyticsRange?.to ?? analyticsDate;
+
+  async function recordWaitEvaluation() {
+    setIsRecordingEvaluation(true);
+    setEvaluationStatus("");
+    try {
+      const { reportRange, forecastAccuracy } = await fetchAnalyticsForecast(
+        analyticsPeriod, analyticsDate, analyticsRange ?? undefined, false, true,
+      );
+      setEvaluationStatus(`Recorded ${forecastAccuracy.sampleCount} matched visits for ${reportRange.from} to ${reportRange.to} in Audit Logs.`);
+    } catch (error) {
+      setEvaluationStatus(error instanceof Error ? error.message : "Unable to record the wait evaluation.");
+    } finally {
+      setIsRecordingEvaluation(false);
+    }
+  }
   const appliedPreset = getMatchingAnalyticsPreset(appliedFromDate, appliedToDate, manilaToday);
   const pendingPreset = pendingFromDate && pendingToDate && !rangeAnchorDate
     ? getMatchingAnalyticsPreset(pendingFromDate, pendingToDate, manilaToday)
@@ -131,10 +150,11 @@ export function AdminAnalyticsPage() {
     setErrorMessage(null);
 
     try {
-      const data = await fetchAnalyticsForecast(analyticsPeriod, analyticsDate, analyticsRange ?? undefined);
+      const data = await fetchAnalyticsForecast(analyticsPeriod, analyticsDate, analyticsRange ?? undefined, true);
       setStats(data.snapshot);
       setForecast(data.forecast);
       setStaffingRecommendations(data.staffingRecommendations);
+      setImportedDemandScenario(data.importedDemandScenario ?? null);
       setServiceDurationReport(data.serviceDurationReport);
       setMonthlyForecast(data.monthlyForecast);
       setAverageServiceMinutes(data.averageServiceMinutes);
@@ -744,6 +764,33 @@ export function AdminAnalyticsPage() {
           )}
         </section>}
 
+        {(activeTab === "demand" || activeTab === "staffing") && importedDemandScenario && (
+          <section aria-labelledby="imported-demand-title" className="mb-5 rounded-xl border border-mist bg-white p-4">
+            <h2 id="imported-demand-title" className="font-display text-lg font-semibold">Imported history scenario</h2>
+            <p className="mt-1 text-sm text-ink/70">
+              {importedDemandScenario.importedRecords.toLocaleString()} CSV service records · {importedDemandScenario.averageServiceMinutes} min average service · Scenario date {importedDemandScenario.date}
+            </p>
+            <p className="mt-1 text-sm text-ink/70">
+              Each imported service record counts as one arrival for this scenario. {importedDemandScenario.model.active ? "Regression forecast" : "Moving-average forecast"}
+            </p>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead><tr className="border-b border-mist">
+                  <th scope="col" className="p-2">Hour</th>
+                  <th scope="col" className="p-2">Forecast arrivals</th>
+                  <th scope="col" className="p-2">Staff needed</th>
+                </tr></thead>
+                <tbody>{importedDemandScenario.hourly.map((row) => (
+                  <tr key={row.hour} className="border-b border-mist">
+                    <th scope="row" className="p-2 font-medium">{String(row.hour).padStart(2, "0")}:00</th>
+                    <td className="p-2">{row.forecastCustomers}</td>
+                    <td className="p-2">{row.recommendedStaff}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          </section>
+        )}
         {activeTab === "demand" && monthlyForecast && (
           <section className="min-h-full rounded-xl border border-neutral-200 bg-white p-3 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -952,9 +999,43 @@ export function AdminAnalyticsPage() {
                 </div>
                 {forecastAccuracy.available && (
                   <p className="mt-3 text-xs text-[var(--app-ink-muted)]">
-                    Wait MAE: {forecastAccuracy.waitMeanAbsoluteErrorMinutes ?? "—"} min · Average predicted/actual wait: {forecastAccuracy.averagePredictedWaitMinutes ?? "—"} / {forecastAccuracy.observedOutcomes.averageActualWaitMinutes ?? "—"} min
+                    Wait MAE: {forecastAccuracy.waitMeanAbsoluteErrorMinutes ?? "—"} min · RMSE: {forecastAccuracy.waitRootMeanSquaredErrorMinutes ?? "—"} min · Average predicted/actual wait: {forecastAccuracy.averagePredictedWaitMinutes ?? "—"} / {forecastAccuracy.observedOutcomes.averageActualWaitMinutes ?? "—"} min
                   </p>
                 )}
+                {!!forecastAccuracy.workloadComparison?.sampleCount && (
+                  <p className="mt-2 text-xs text-[var(--app-ink-muted)]">
+                    Same-ticket comparison ({forecastAccuracy.workloadComparison.sampleCount} hybrid visits): hybrid MAE {forecastAccuracy.workloadComparison.hybrid.mae} min and RMSE {forecastAccuracy.workloadComparison.hybrid.rmse} min · workload-only MAE {forecastAccuracy.workloadComparison.workload.mae} min and RMSE {forecastAccuracy.workloadComparison.workload.rmse} min.
+                  </p>
+                )}
+                {!!forecastAccuracy.waitSamples?.length && (
+                  <button
+                    type="button"
+                    className="ui-button-secondary mt-3 inline-flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm font-semibold"
+                    onClick={() => downloadCsvReport("lynq-matched-waits.csv", "", forecastAccuracy.waitSamples!.map((sample) => ({
+                      ticket_number: sample.ticketNumber,
+                      joined_at: sample.joinedAt,
+                      predicted_minutes: sample.predictedMinutes,
+                      actual_minutes: sample.actualMinutes,
+                      absolute_error_minutes: Math.abs(sample.predictedMinutes - sample.actualMinutes),
+                      squared_error_minutes: (sample.predictedMinutes - sample.actualMinutes) ** 2,
+                      workload_estimate_minutes: sample.workloadMinutes,
+                      model_id: sample.modelId,
+                    })))}
+                  >
+                    <Download size={16} aria-hidden="true" /> Download matched waits
+                  </button>
+                )}
+                {forecastAccuracy.available && (
+                  <button
+                    type="button"
+                    className="ui-button-secondary ml-2 mt-3 min-h-10 rounded-lg px-3 text-sm font-semibold"
+                    onClick={() => void recordWaitEvaluation()}
+                    disabled={isLoading || isRecordingEvaluation}
+                  >
+                    {isRecordingEvaluation ? "Recording…" : "Record evaluation in Audit Logs"}
+                  </button>
+                )}
+                {evaluationStatus && <p role="status" className="mt-2 text-sm">{evaluationStatus}</p>}
               </>
             )}
           </div>

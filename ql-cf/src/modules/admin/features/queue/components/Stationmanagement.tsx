@@ -35,7 +35,7 @@ function staffCanCoverStation(staffRole: string | null, category: string) {
     return roles.includes("hairstylist");
   }
   if (/nail|mani|pedi|foot/.test(normalizedCategory)) {
-    return roles.includes("nail_technician") || roles.includes("pedicurist");
+    return roles.includes("nail_technician");
   }
   return true;
 }

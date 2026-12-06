@@ -4,6 +4,12 @@ import { config } from "../config.js";
 let client: SupabaseClient | null = null;
 let adminClient: SupabaseClient | null = null;
 
+export function isMissingWaitEvidenceColumns(error: { code: string; message: string } | null) {
+  return error !== null
+    && (error.code === "PGRST204" || error.code === "42703")
+    && /\b(?:wait_model_id|workload_wait_min)\b/i.test(error.message);
+}
+
 export function getSupabase(): SupabaseClient {
   if (!client) {
     const key = config.supabaseAnonKey;

@@ -9,8 +9,9 @@ interface PortalAccountMenuProps {
   identifier: string;
   roleLabel: string;
   isActive: boolean;
-  accountHref: string;
+  accountHref?: string;
   accountLabel?: string;
+  compact?: boolean;
   secondaryHref?: string;
   secondaryLabel?: string;
   onSignOut: () => Promise<void>;
@@ -23,6 +24,7 @@ export function PortalAccountMenu({
   isActive,
   accountHref,
   accountLabel = "Account Management",
+  compact = false,
   secondaryHref,
   secondaryLabel,
   onSignOut,
@@ -55,10 +57,12 @@ export function PortalAccountMenu({
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--app-accent)] text-xs font-bold text-white">
           {initials || <CircleUserRound size={20} aria-hidden="true" />}
         </span>
-        <span className="hidden min-w-0 sm:block">
-          <span className="block max-w-36 truncate text-sm font-semibold text-[var(--color-ink)]">{fullName}</span>
-          <span className="block max-w-36 truncate text-xs text-[var(--app-ink-muted)]">{identifier}</span>
-        </span>
+        {!compact && (
+          <span className="hidden min-w-0 sm:block">
+            <span className="block max-w-36 truncate text-sm font-semibold text-[var(--color-ink)]">{fullName}</span>
+            <span className="block max-w-36 truncate text-xs text-[var(--app-ink-muted)]">{identifier}</span>
+          </span>
+        )}
         <ChevronDown size={15} className="text-[var(--app-ink-muted)]" aria-hidden="true" />
       </button>
 
@@ -85,14 +89,16 @@ export function PortalAccountMenu({
             </span>
           </div>
           <div className="p-1.5">
-            <Link
-              to={accountHref}
-              role="menuitem"
-              onClick={() => setIsOpen(false)}
-              className="block rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors hover:bg-[var(--app-surface-soft)]"
-            >
-              {accountLabel}
-            </Link>
+            {accountHref && (
+              <Link
+                to={accountHref}
+                role="menuitem"
+                onClick={() => setIsOpen(false)}
+                className="block rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors hover:bg-[var(--app-surface-soft)]"
+              >
+                {accountLabel}
+              </Link>
+            )}
             {secondaryHref && secondaryLabel && (
               <Link
                 to={secondaryHref}

@@ -8,6 +8,7 @@ interface BookingHeaderProps {
   activeStep?: number;
   logoDataUrl: string;
   kioskMode?: boolean;
+  authLoading?: boolean;
   customer?: {
     fullName: string;
     identifier: string;
@@ -15,7 +16,7 @@ interface BookingHeaderProps {
   };
 }
 
-export function BookingHeader({ activeStep, logoDataUrl, kioskMode = false, customer }: BookingHeaderProps) {
+export function BookingHeader({ activeStep, logoDataUrl, kioskMode = false, authLoading = false, customer }: BookingHeaderProps) {
   const brand = (
     <>
       {logoDataUrl && <SalonLogoImage src={logoDataUrl} alt="" className="h-9 w-9 rounded-xl object-contain" />}
@@ -44,7 +45,7 @@ export function BookingHeader({ activeStep, logoDataUrl, kioskMode = false, cust
                 accountHref="/customer-account"
                 onSignOut={customer.onSignOut}
               />
-            ) : (
+            ) : !authLoading && (
               <Link
                 to="/customer-account"
                 className="inline-flex min-h-11 items-center justify-center rounded-full px-3 text-xs font-semibold text-[var(--app-ink)] transition hover:bg-[var(--app-accent-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-accent)] sm:text-sm"

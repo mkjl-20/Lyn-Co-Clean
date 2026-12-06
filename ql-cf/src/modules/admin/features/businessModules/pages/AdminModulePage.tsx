@@ -400,7 +400,7 @@ export function AdminModulePage() {
                       <p className="text-xs font-medium text-ink/65">Service photo <span className="font-normal text-ink/45">(optional)</span></p>
                       <div className="mt-1 flex flex-wrap items-center gap-3">
                         {serviceImageDataUrl && <img src={serviceImageDataUrl} alt="Service preview" className="h-20 w-20 rounded-lg border border-mist object-cover" />}
-                        <label className="cursor-pointer rounded-lg border border-mist px-3 py-2 text-xs font-semibold text-ink/70 hover:bg-porcelain">
+                        <label className="file-chooser-button">
                           {serviceImageDataUrl ? "Replace photo" : "Choose photo"}
                           <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => void loadServiceImage(event, (image_data_url) => editingServiceId ? setEditForm((current) => ({ ...current, image_data_url })) : setNewService((current) => ({ ...current, image_data_url })))} />
                         </label>
@@ -422,7 +422,7 @@ export function AdminModulePage() {
                           <label className="text-xs font-medium text-ink/65">Description<textarea maxLength={300} rows={2} required value={step.description} onChange={(event) => updateProcessStep(index, { description: event.target.value })} className="mt-1 w-full rounded-lg border border-mist bg-white px-3 py-2 text-sm text-ink" /></label>
                           <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
                             {step.image_data_url && <img src={step.image_data_url} alt={`Step ${index + 1} preview`} className="h-14 w-14 rounded-lg border border-mist object-cover" />}
-                            <label className="cursor-pointer rounded-lg border border-mist bg-white px-3 py-2 text-xs font-semibold text-ink/70 hover:bg-porcelain">
+                            <label className="file-chooser-button">
                               {step.image_data_url ? "Replace step photo" : "Add step photo"}
                               <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(event) => void loadServiceImage(event, (image_data_url) => updateProcessStep(index, { image_data_url }))} />
                             </label>

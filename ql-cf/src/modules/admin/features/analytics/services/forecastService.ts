@@ -63,6 +63,20 @@ export interface ForecastAccuracy {
   sampleCount: number;
   linkedOutcomeCount: number;
   waitMeanAbsoluteErrorMinutes: number | null;
+  waitRootMeanSquaredErrorMinutes: number | null;
+  workloadComparison: {
+    sampleCount: number;
+    hybrid: { mae: number | null; rmse: number | null };
+    workload: { mae: number | null; rmse: number | null };
+  };
+  waitSamples?: {
+    ticketNumber: number;
+    joinedAt: string;
+    predictedMinutes: number;
+    actualMinutes: number;
+    workloadMinutes: number | null;
+    modelId: string | null;
+  }[];
   noShowBrierScore: number | null;
   averagePredictedWaitMinutes: number | null;
   message: string;
@@ -107,8 +121,11 @@ export async function fetchAnalyticsForecast(
   period: "day" | "week" | "month" | "year",
   date: string,
   range?: { from: string; to: string },
+  includeWaitSamples = false,
+  recordEvaluation = false,
 ) {
   const search = new URLSearchParams({ period, date });
+  if (includeWaitSamples) search.set("includeWaitSamples", "1");
   if (range) {
     search.set("from", range.from);
     search.set("to", range.to);
@@ -122,6 +139,7 @@ export async function fetchAnalyticsForecast(
     forecastAccuracy: ForecastAccuracy;
     reportRange: { period: string; from: string; to: string };
     monthlyForecast: MonthlyForecast;
+    importedDemandScenario?: ImportedDemandScenario | null;
     eventAdjustment: {
       date: string;
       demandMultiplier: number;
@@ -129,6 +147,15 @@ export async function fetchAnalyticsForecast(
       available: boolean;
     };
   }>(
-    `/api/forecast/analytics?${search.toString()}`
+    `/api/forecast/analytics?${search.toString()}`,
+    recordEvaluation ? { method: "POST" } : undefined,
   );
+}
+
+export interface ImportedDemandScenario {
+  date: string;
+  importedRecords: number;
+  averageServiceMinutes: number;
+  model: HybridForecast["demandModel"];
+  hourly: StaffingRecommendation[];
 }

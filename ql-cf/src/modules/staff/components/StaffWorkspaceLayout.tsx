@@ -1,5 +1,5 @@
 import { CreditCard, House, ListOrdered, UserRound } from "lucide-react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { matchPath, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { PortalAccountMenu } from "@/shared/components/PortalAccountMenu";
 import { SalonLogoImage } from "@/shared/components/SalonLogoImage";
 import { DEFAULT_SALON_LOGO_SRC, useSalonBranding } from "@/shared/context/SalonBrandingContext";
@@ -10,6 +10,7 @@ export function StaffWorkspaceLayout() {
   const { currentUser, logout } = useAuth();
   const { logoDataUrl } = useSalonBranding();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   if (!currentUser) {
     return (
@@ -39,6 +40,7 @@ export function StaffWorkspaceLayout() {
       : []),
     { label: "Profile & history", mobileLabel: "Profile", to: "/lyn-co/staff/profile", icon: UserRound, end: false },
   ];
+  const activePage = navItems.find(({ to, end }) => matchPath({ path: to, end }, pathname));
 
   async function handleSignOut() {
     await logout();
@@ -71,8 +73,7 @@ export function StaffWorkspaceLayout() {
           />
         </NavLink>
 
-        <nav aria-label={`${isReceptionist ? "Receptionist" : "Staff"} navigation`} className="min-h-0 flex-1 overflow-y-auto px-3 py-5">
-          <p className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--app-ink-muted)]">Workspace</p>
+        <nav aria-label={`${isReceptionist ? "Receptionist" : "Staff"} navigation`} className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
           <div className="space-y-1">
             {navItems.map(({ label, to, icon: Icon, end }) => (
               <NavLink
@@ -97,9 +98,12 @@ export function StaffWorkspaceLayout() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="z-30 flex h-14 shrink-0 items-center gap-3 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-3 sm:px-5">
           <div className="min-w-0 flex-1">
-            <p className="hidden text-xs font-medium text-[var(--app-ink-muted)] md:block">
-              {isReceptionist ? "Reception workspace" : "Staff workspace"}
-            </p>
+            <div className="hidden min-w-0 items-center gap-2 text-sm md:flex">
+              <span className={activePage ? "shrink-0 text-[var(--app-ink-muted)]" : "font-semibold"}>
+                {isReceptionist ? "Reception workspace" : "Staff workspace"}
+              </span>
+              {activePage && <><span aria-hidden="true">/</span><span className="truncate font-semibold">{activePage.label}</span></>}
+            </div>
             <SalonLogoImage
               src={logoDataUrl || DEFAULT_SALON_LOGO_SRC}
               alt="Lyn & Co Salon and Spa"
@@ -125,7 +129,7 @@ export function StaffWorkspaceLayout() {
               to={to}
               end={end}
               className={({ isActive }) => `flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-[10px] font-medium transition-colors ${
-                isActive ? "text-[var(--app-ink)]" : "text-[var(--app-ink-muted)]"
+                isActive ? "bg-[var(--app-surface-soft)] font-semibold text-[var(--app-ink)]" : "text-[var(--app-ink-muted)]"
               }`}
             >
               <Icon size={19} strokeWidth={1.8} aria-hidden="true" />

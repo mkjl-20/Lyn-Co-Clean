@@ -19,6 +19,8 @@ export interface QueueWaitOutcome {
   status: string;
   predictedWaitMinutes: number | null;
   actualWaitMinutes: number | null;
+  workloadWaitMinutes?: number | null;
+  modelId?: string | null;
 }
 
 export type AnalyticsPeriod = "day" | "week" | "month" | "year";
@@ -75,30 +77,45 @@ export function resolveAnalyticsDateRange(
   };
 }
 
-export function summarizeQueueWaitAccuracy(outcomes: QueueWaitOutcome[]) {
-  const completed = outcomes.filter((outcome) => outcome.status === "completed");
-  const noShowCount = outcomes.filter((outcome) => outcome.status === "no_show").length;
-  const matched = completed.filter((outcome) =>
-    Number.isFinite(outcome.predictedWaitMinutes)
+export function getMatchedQueueWaitOutcomes<T extends QueueWaitOutcome>(outcomes: T[]) {
+  return outcomes.filter((outcome) =>
+    outcome.status === "completed"
+    && Number.isFinite(outcome.predictedWaitMinutes)
     && Number.isFinite(outcome.actualWaitMinutes)
     && Number(outcome.predictedWaitMinutes) >= 0
     && Number(outcome.actualWaitMinutes) >= 0
     && Number(outcome.actualWaitMinutes) <= 720
   );
+}
+
+export function summarizeQueueWaitAccuracy(outcomes: QueueWaitOutcome[]) {
+  const completed = outcomes.filter((outcome) => outcome.status === "completed");
+  const noShowCount = outcomes.filter((outcome) => outcome.status === "no_show").length;
+  const matched = getMatchedQueueWaitOutcomes(completed);
   const actualWaitMinutes = matched.map((outcome) => Number(outcome.actualWaitMinutes));
   const predictedWaitMinutes = matched.map((outcome) => Number(outcome.predictedWaitMinutes));
-  const waitMeanAbsoluteErrorMinutes = matched.length
-    ? matched.reduce((sum, outcome) =>
-        sum + Math.abs(Number(outcome.predictedWaitMinutes) - Number(outcome.actualWaitMinutes)), 0,
-      ) / matched.length
-    : null;
+  const errors = matched.map((outcome) => Number(outcome.predictedWaitMinutes) - Number(outcome.actualWaitMinutes));
+  const hybridPairs = matched.filter((outcome) =>
+    Boolean(outcome.modelId) && Number.isFinite(outcome.workloadWaitMinutes) && Number(outcome.workloadWaitMinutes) >= 0
+  );
+  const hybridErrors = hybridPairs.map((outcome) => Number(outcome.predictedWaitMinutes) - Number(outcome.actualWaitMinutes));
+  const workloadErrors = hybridPairs.map((outcome) => Number(outcome.workloadWaitMinutes) - Number(outcome.actualWaitMinutes));
+  const errorMetrics = (differences: number[]) => ({
+    mae: differences.length ? round(differences.reduce((sum, error) => sum + Math.abs(error), 0) / differences.length, 2) : null,
+    rmse: differences.length ? round(Math.sqrt(differences.reduce((sum, error) => sum + error ** 2, 0) / differences.length), 2) : null,
+  });
+  const accuracy = errorMetrics(errors);
 
   return {
     sampleCount: matched.length,
     linkedOutcomeCount: outcomes.filter((outcome) => Number.isFinite(outcome.predictedWaitMinutes)).length,
-    waitMeanAbsoluteErrorMinutes: waitMeanAbsoluteErrorMinutes === null
-      ? null
-      : round(waitMeanAbsoluteErrorMinutes),
+    waitMeanAbsoluteErrorMinutes: accuracy.mae,
+    waitRootMeanSquaredErrorMinutes: accuracy.rmse,
+    workloadComparison: {
+      sampleCount: hybridPairs.length,
+      hybrid: errorMetrics(hybridErrors),
+      workload: errorMetrics(workloadErrors),
+    },
     averageActualWaitMinutes: actualWaitMinutes.length
       ? round(actualWaitMinutes.reduce((sum, value) => sum + value, 0) / actualWaitMinutes.length)
       : null,

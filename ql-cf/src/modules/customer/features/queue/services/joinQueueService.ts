@@ -73,6 +73,8 @@ export interface PublicServiceSeat {
   id: string;
   label: string;
   category: string;
+  isActive?: boolean;
+  manualStatus?: "available" | "reserved" | "unavailable" | null;
   status: "available" | "reserved" | "busy" | "unavailable";
 }
 
@@ -94,6 +96,7 @@ export interface CatalogPackage {
 export interface WaitQuote {
   minutes: number | null;
   method?: string;
+  reason?: "no_eligible_staff";
 }
 
 export interface PublicPromotion {
@@ -260,7 +263,7 @@ export async function fetchWaitQuote(
   });
 }
 
-export async function fetchQueueStatus(entryId: string) {
+export async function fetchQueueStatus(entryId: string, preferSavedWait = false) {
   return apiRequest<{
     entry: {
       id: string;
@@ -307,8 +310,8 @@ export async function fetchQueueStatus(entryId: string) {
       }[];
     };
     peopleAhead: number | null;
-    wait: { ewtMinutes: number | null; source?: string };
-  }>(`/api/queue/${entryId}`);
+    wait: { ewtMinutes: number | null; source?: string; reason?: "no_eligible_staff" };
+  }>(`/api/queue/${entryId}${preferSavedWait ? "?savedWait=1" : ""}`);
 }
 
 export interface PublicLiveQueueTicket {

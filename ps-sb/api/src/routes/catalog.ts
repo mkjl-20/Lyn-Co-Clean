@@ -118,8 +118,9 @@ catalogRouter.get("/service-seats", async (_req, res) => {
         .order("label"),
       supabase
         .from("queue_entry_services")
-        .select("customer_service_seat_id, status, service_stage, customer_seat_reserved_until")
+        .select("customer_service_seat_id, status, service_stage, customer_seat_reserved_until, queue_entries!inner(status)")
         .in("status", ["pending", "in_service"])
+        .in("queue_entries.status", ["waiting", "in_service"])
         .not("customer_service_seat_id", "is", null),
     ]);
 
@@ -252,13 +253,10 @@ catalogRouter.post("/promotions/validate", async (req, res) => {
   }
 });
 
-// Human-readable labels for the fixed staff_role enum values.
 // No catalog table — this list is the single source of truth for display labels.
 const STAFF_ROLE_LABELS: Record<string, string> = {
   hairstylist: "Hairstylist",
   nail_technician: "Nail Technician",
-  manicurist: "Nail Technician",
-  pedicurist: "Pedicurist",
   receptionist: "Receptionist",
 };
 
