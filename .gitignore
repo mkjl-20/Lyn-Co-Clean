@@ -19,6 +19,12 @@ dist-ssr
 !.env.example
 env.local
 
+# Local capstone datasets and evidence exports
+/LynQ_Audit_*.csv
+/LynQ_Local_Candidate_Training_Run.json
+/LynQ_Synthetic_Training_*.csv
+/~$*.docx
+
 # Per-package build output
 ql-cf/dist
 ql-cf/node_modules
